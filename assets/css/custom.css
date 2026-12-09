@@ -139,16 +139,16 @@ html.dark {
   --color-secondary-600: 133, 108, 48;
 }
 
-/* Give article previews a distinct, tactile surface in both themes. */
+/* Keep article previews on a clean, solid surface in both themes. */
 .article-link--card,
 .article-link--simple,
 .article-link--related {
   border-width: 0;
   border-radius: 1rem;
-  background: linear-gradient(145deg, rgb(255 255 255 / 0.98), rgb(250 246 236 / 0.94));
+  background: rgb(255 255 255);
   box-shadow:
-    0 18px 45px rgb(74 61 35 / 0.14),
-    0 4px 14px rgb(74 61 35 / 0.06);
+    0 18px 45px rgb(30 41 59 / 0.12),
+    0 4px 14px rgb(30 41 59 / 0.05);
   transition:
     transform 180ms ease,
     box-shadow 180ms ease;
@@ -161,19 +161,15 @@ html.dark {
 .article-link--simple:focus-within,
 .article-link--related:focus-within {
   box-shadow:
-    0 24px 56px rgb(74 61 35 / 0.2),
-    0 6px 18px rgb(74 61 35 / 0.08);
+    0 24px 56px rgb(30 41 59 / 0.17),
+    0 6px 18px rgb(30 41 59 / 0.07);
   transform: translateY(-2px);
 }
 
 .dark .article-link--card,
 .dark .article-link--simple,
 .dark .article-link--related {
-  background: linear-gradient(
-    145deg,
-    rgb(var(--color-neutral-700) / 0.58),
-    rgb(var(--color-neutral-900) / 0.78)
-  );
+  background: rgb(var(--color-neutral-900));
   box-shadow:
     0 20px 48px rgb(0 0 0 / 0.32),
     0 5px 16px rgb(0 0 0 / 0.18);
