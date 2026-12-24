@@ -1,30 +1,26 @@
 ---
 title: "JPA 완전 정복 Part 1: 영속성 컨텍스트부터 연관관계, 값 타입, JPQL까지"
 date: 2026-12-09
+lastmod: 2026-12-24
 draft: false
-description: "JPA와 ORM의 필요성부터 영속성 컨텍스트, 엔티티·연관관계·상속·값 타입 매핑, 프록시와 지연 로딩, N+1 해결, JPQL까지 최신 Jakarta Persistence 3.2와 Hibernate ORM 7.4 기준으로 정리합니다."
+description: "Java 25와 Jakarta Persistence 3.2로 회원을 저장하고 JUnit으로 SQL을 확인합니다. 영속성 컨텍스트, 연관관계와 값 타입, N+1, Hibernate 7.4 페치 조인 페이징과 JPQL 벌크 연산을 예제로 살펴봅니다."
 tags: ["JPA", "Jakarta Persistence", "Hibernate", "ORM", "Spring Data JPA", "JPQL", "Java"]
 categories: ["Java"]
 series: ["JPA 완전 정복"]
 showTableOfContents: true
 ---
 
-JPA를 처음 배우면 `@Entity`, `@Id`, `@ManyToOne` 같은 어노테이션부터 외우기 쉽다. 하지만 실무에서 생기는 문제는 대부분 어노테이션 자체보다 **영속성 컨텍스트가 언제 살아 있는지**, **외래 키를 어느 객체가 관리하는지**, **어떤 SQL이 몇 번 실행되는지**를 이해하지 못해서 발생한다.
+회원 이름을 바꾸고 `find()`로 다시 읽었더니 새 이름이 나온다. 그런데 SQL 로그에는 `UPDATE`가 한 줄도 없다. 변경이 데이터베이스에 반영됐다고 봐도 될까?
 
-이 글은 JPA의 문법을 나열하는 대신 다음 질문에 답하는 순서로 구성한다.
+같은 영속성 컨텍스트에서 조회하면 방금 수정한 자바 객체가 그대로 돌아올 수 있다. 이때 `clear()` 한 줄을 넣으면 결과가 달라진다. 이 글에서는 회원을 저장하는 작은 프로그램을 만든 뒤, 이런 차이를 JUnit 테스트와 SQL 로그로 확인한다.
 
-- 객체와 관계형 데이터베이스 사이에는 왜 ORM이 필요한가?
-- `persist()`를 호출한 뒤 실제 `INSERT`는 언제 실행되는가?
-- 양방향 연관관계에서 `mappedBy`는 왜 필요한가?
-- `LAZY`인데도 쿼리가 많이 실행되는 N+1 문제는 왜 생기는가?
-- 값 타입과 엔티티를 어떤 기준으로 구분해야 하는가?
-- JPQL의 페치 조인, DTO 조회, 벌크 연산은 언제 사용해야 하는가?
+- 회원 한 명을 저장할 때 식별자 발급과 `INSERT`는 언제 일어나는가?
+- 팀을 옮겼는데 예전 팀의 회원 목록에 남아 있다면 어느 쪽을 고쳐야 할까?
+- 주문 상품은 엔티티로, 배송지는 값 타입으로 두는 이유가 무엇일까?
+- 회원이 세 명인데 팀 조회는 왜 두 번만 실행될까?
+- 팀 한 개만 요청했는데 왜 모든 팀과 회원을 읽을 수 있을까?
 
-예제는 **Java 21, Jakarta Persistence 3.2, Hibernate ORM 7.4**를 기준으로 작성했다. 2026년 12월 9일 현재 Hibernate ORM의 최신 안정 계열은 7.4이며, 예전 자료의 `javax.persistence` 패키지는 모두 `jakarta.persistence`로 바꾸었다. JPA라는 익숙한 이름은 계속 사용하지만, 표준의 현재 공식 명칭은 **Jakarta Persistence**다.
-
-{{< conclusion >}}
-**먼저 기억할 것:** JPA는 SQL을 없애는 마법이 아니라, 객체 상태와 관계형 데이터 사이의 변환·동기화를 관리하는 표준이다. 객체 모델과 SQL을 모두 이해해야 JPA가 만든 SQL을 예측하고 성능을 제어할 수 있다.
-{{< /conclusion >}}
+예제 환경은 **Java 25, Jakarta Persistence 3.2, Hibernate ORM 7.4, H2**다. 먼저 스프링 컨테이너 없이 `EntityManager`를 직접 사용한다. 마지막에 같은 작업을 Spring Data JPA로 옮겨 본다.
 
 ## JPA와 ORM이 필요한 이유
 
@@ -60,22 +56,17 @@ UPDATE member SET name = ?, phone_number = ? WHERE id = ?;
 
 ### ORM과 JPA의 역할
 
-ORM(Object-Relational Mapping)은 객체와 테이블을 각각의 방식으로 설계하고 그 사이의 변환을 담당한다. JPA는 자바 ORM의 **표준 API와 동작 규칙**이고, Hibernate ORM은 그 표준을 구현하는 대표적인 구현체다.
+ORM(Object-Relational Mapping)은 객체와 테이블을 각각의 방식으로 설계하고 그 사이의 변환을 담당한다. JPA는 자바 ORM의 **표준 API와 동작 규칙**이고, Hibernate ORM은 그 표준을 구현한다.
 
 {{< mermaid >}}
-flowchart LR
-    APP["Java 애플리케이션<br/>엔티티와 도메인 로직"]
-    EM["EntityManager<br/>Jakarta Persistence API"]
-    PC["영속성 컨텍스트<br/>1차 캐시·변경 감지"]
-    H["Hibernate ORM<br/>SQL 생성·매핑"]
+flowchart TD
+    APP["Java 애플리케이션"]
+    EM["EntityManager · JPA 표준 API"]
+    H["Hibernate ORM<br/>영속성 컨텍스트 관리 · SQL 생성"]
     JDBC["JDBC 드라이버"]
     DB[("관계형 데이터베이스")]
 
-    APP --> EM
-    EM --> PC
-    PC --> H
-    H --> JDBC
-    JDBC --> DB
+    APP --> EM --> H --> JDBC --> DB
 {{< /mermaid >}}
 
 JPA가 해결하거나 줄여 주는 일은 다음과 같다.
@@ -84,194 +75,214 @@ JPA가 해결하거나 줄여 주는 일은 다음과 같다.
 - 상속, 연관관계, 값 타입 등 객체·관계 패러다임의 차이
 - 방언(Dialect)을 통한 DB별 SQL 차이의 일부 추상화
 - 1차 캐시, 쓰기 지연, JDBC 배치 같은 최적화 기반
-- JPQL을 SQL로 변환하는 객체 중심 조회
+- 엔티티를 대상으로 작성한 JPQL(Java Persistence Query Language)을 SQL로 변환하는 조회 기능
 
 다만 JPA가 인덱스를 설계하거나 잘못된 조인을 자동으로 고쳐 주지는 않는다. 복잡한 통계 쿼리, DB 고유 기능, 대량 배치에는 네이티브 SQL, jOOQ, MyBatis, JDBC를 함께 쓰는 편이 나을 수도 있다. 중요한 것은 한 도구로 모든 문제를 해결하려 하지 않는 것이다.
 
-## 2026년 기준으로 시작하는 Jakarta Persistence
+## Java 25와 Jakarta Persistence 3.2로 시작하기
 
-### 예전 강의 코드에서 달라진 부분
+### 예전 예제와 달라진 점
 
-오래된 JPA 예제를 현재 프로젝트에 그대로 복사하면 패키지와 의존성부터 맞지 않는다.
+| 항목 | JPA 2.2 예제 | 이 글의 실습 |
+| --- | --- | --- |
+| 자바와 빌드 | Java 8, Maven | Java 25, Gradle |
+| API 패키지 | `javax.persistence` | `jakarta.persistence` |
+| 구현체 | Hibernate 5.3 | Hibernate ORM 7.4 |
+| 설정 | `META-INF/persistence.xml` | `PersistenceConfiguration` |
+| 트랜잭션 | `begin()`, `commit()`, `rollback()` 직접 호출 | `runInTransaction()`, `callInTransaction()` |
+| 동작 확인 | `main()`에서 로그 확인 | `main()`으로 시작해 JUnit으로 검증 |
 
-| 예전 예제 | 현재 기준 |
-| --- | --- |
-| `javax.persistence.*` | `jakarta.persistence.*` |
-| JPA 2.x | Jakarta Persistence 3.2 |
-| Hibernate 5의 `hibernate-entitymanager` | `org.hibernate.orm:hibernate-core` 하나로 통합 |
-| Java 8 | Jakarta Persistence 3.2 최소 Java 17, 예제는 Java 21 |
-| `java.util.Date` + `@Temporal` | `LocalDate`, `LocalDateTime`, `Instant`, `Year` 등 `java.time` 우선 |
-| 직접 오래된 방언 클래스 지정 | 특별한 이유가 없으면 Hibernate가 JDBC 메타데이터로 자동 판별 |
-
-Jakarta Persistence 3.2는 임베디드 값 타입에 Java `record`를 사용할 수 있고, `Instant`와 `Year`를 기본 타입으로 지원한다. `getSingleResultOrNull()`, JPQL의 `union`·`intersect`·`except`, 정렬의 null 우선순위 같은 기능도 표준에 추가됐다.
-
-Hibernate ORM 8은 Jakarta Persistence 4.0을 대상으로 개발 중이지만 아직 CR 단계다. 이 글은 운영에 쓸 수 있는 최신 안정판인 Hibernate ORM 7.4를 사용한다.
+JPA(Java Persistence API)의 현재 표준 명칭은 **Jakarta Persistence**다. 3.2의 최소 요구사항은 Java 17이다. XML과 직접 트랜잭션을 제어하는 API도 여전히 쓸 수 있다. 기존 코드를 옮긴다면 import뿐만 아니라 `javax.persistence.jdbc.url` 같은 표준 설정 키의 접두사도 확인하자.
 
 ### Gradle 프로젝트 구성
 
-프레임워크가 영속성 컨텍스트를 대신 관리해 주기 전에, 먼저 순수 JPA 구동 방식을 보면 내부 구조를 이해하기 쉽다.
+[Spring Initializr](https://start.spring.io/)에서 Java 25, Gradle - Groovy, Spring Data JPA, H2 Database를 선택하면 Gradle Wrapper와 의존성을 준비할 수 있다. Java 25로 Gradle을 실행하려면 9.1.0 이상이 필요하다.
 
-```kotlin
-// build.gradle.kts
+아래는 빈 프로젝트에서 그대로 실행할 수 있도록 줄인 `build.gradle`이다. Initializr를 쓴다면 생성된 프로젝트의 Wrapper와 `settings.gradle`을 남기고, 생성된 애플리케이션과 컨텍스트 테스트는 제외한다. 이 실습에서는 `build.gradle`을 다음과 같이 작성한다.
+
+```groovy
 plugins {
-    java
+    id 'application'
 }
 
-repositories {
-    mavenCentral()
-}
+repositories { mavenCentral() }
 
 java {
-    toolchain {
-        languageVersion = JavaLanguageVersion.of(21)
-    }
+    toolchain { languageVersion = JavaLanguageVersion.of(25) }
 }
 
 dependencies {
-    implementation("org.hibernate.orm:hibernate-core:7.4.18.Final")
-    runtimeOnly("com.h2database:h2:2.5.252")
-    runtimeOnly("org.slf4j:slf4j-simple:2.0.17")
+    implementation platform('org.springframework.boot:spring-boot-dependencies:4.1.2')
+    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+    runtimeOnly 'com.h2database:h2'
+    testImplementation 'org.springframework.boot:spring-boot-starter-data-jpa-test'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
+
+application { mainClass = 'blog.jpa.JpaMain' }
+test { useJUnitPlatform() }
 ```
 
-`src/main/resources/META-INF/persistence.xml`에 영속성 단위를 정의한다.
+Spring Boot의 BOM은 함께 쓸 라이브러리 버전을 정한다. 이 구성에서 확인한 버전은 `jakarta.persistence-api` 3.2.0, `hibernate-core` 7.4.13.Final, H2 2.4.240이다. 스타터로 라이브러리를 가져와도 여기서는 `SpringApplication.run()`을 호출하지 않는다. 실제로 어느 버전이 선택됐는지는 다음 명령으로 확인한다.
 
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<persistence xmlns="https://jakarta.ee/xml/ns/persistence"
-             xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-             xsi:schemaLocation="https://jakarta.ee/xml/ns/persistence
-                                 https://jakarta.ee/xml/ns/persistence/persistence_3_2.xsd"
-             version="3.2">
-
-    <persistence-unit name="jpa-blog" transaction-type="RESOURCE_LOCAL">
-        <provider>org.hibernate.jpa.HibernatePersistenceProvider</provider>
-
-        <class>blog.jpa.Member</class>
-        <class>blog.jpa.Team</class>
-
-        <properties>
-            <property name="jakarta.persistence.jdbc.driver" value="org.h2.Driver"/>
-            <property name="jakarta.persistence.jdbc.url"
-                      value="jdbc:h2:mem:jpa;DB_CLOSE_DELAY=-1"/>
-            <property name="jakarta.persistence.jdbc.user" value="sa"/>
-            <property name="jakarta.persistence.jdbc.password" value=""/>
-
-            <!-- 학습·테스트 환경에서만 사용한다. -->
-            <property name="jakarta.persistence.schema-generation.database.action"
-                      value="drop-and-create"/>
-
-            <property name="hibernate.show_sql" value="true"/>
-            <property name="hibernate.format_sql" value="true"/>
-            <property name="hibernate.highlight_sql" value="true"/>
-
-            <property name="hibernate.jdbc.batch_size" value="50"/>
-            <property name="hibernate.order_inserts" value="true"/>
-            <property name="hibernate.order_updates" value="true"/>
-            <property name="hibernate.default_batch_fetch_size" value="100"/>
-        </properties>
-    </persistence-unit>
-</persistence>
+```bash
+./gradlew dependencies --configuration runtimeClasspath
 ```
 
-실무에서 Spring Boot를 사용하면 데이터소스, `EntityManagerFactory`, 트랜잭션 매니저와 엔티티 탐색을 자동 구성하므로 보통 `persistence.xml`을 직접 만들지 않는다. 그러나 아래 세 원칙은 환경이 바뀌어도 같다.
+### 회원과 영속성 유닛 만들기
 
-- `EntityManagerFactory`는 생성 비용이 크고 스레드 안전하므로 애플리케이션에서 하나를 공유한다.
-- `EntityManager`는 스레드 안전하지 않다. 요청이나 트랜잭션 단위로 만들고 공유하지 않는다.
-- 저장·수정·삭제는 반드시 트랜잭션 안에서 실행한다.
-
-### 가장 작은 저장 예제
+`src/main/java/blog/jpa/` 아래에 `Member.java`, `JpaConfig.java`, `JpaMain.java`를 만든다. 처음에는 회원의 식별자와 이름만 있으면 된다.
 
 ```java
 package blog.jpa;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
+import jakarta.persistence.*;
 
 @Entity
+@Table(name = "member")
 public class Member {
-
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @GeneratedValue(strategy = GenerationType.SEQUENCE, generator = "memberIds")
+    @SequenceGenerator(name = "memberIds", sequenceName = "member_seq",
+                       allocationSize = 50)
     private Long id;
 
     @Column(nullable = false, length = 100)
     private String name;
 
-    protected Member() {
-    }
+    protected Member() {}
 
-    public Member(String name) {
-        this.name = name;
-    }
+    public Member(String name) { this.name = name; }
 
-    public Long getId() {
-        return id;
-    }
+    public Long getId() { return id; }
+    public String getName() { return name; }
+    public void changeName(String name) { this.name = name; }
+}
+```
 
-    public String getName() {
-        return name;
-    }
+`@Entity`가 붙은 클래스가 영속성 관리 대상이다. `@Id`는 기본 키를 지정하고, `@GeneratedValue`는 키 생성을 위임한다. 이 예제에서는 H2 시퀀스에서 번호를 먼저 받아 온다.
 
-    public void changeName(String name) {
-        this.name = name;
+`JpaConfig.java`에서 DB 접속 정보와 매핑할 클래스를 하나의 **영속성 유닛**으로 묶는다.
+
+```java
+package blog.jpa;
+
+import jakarta.persistence.PersistenceConfiguration;
+
+public class JpaConfig {
+    public static PersistenceConfiguration configuration() {
+        return new PersistenceConfiguration("jpa-blog")
+            .managedClass(Member.class)
+            .property("jakarta.persistence.jdbc.driver", "org.h2.Driver")
+            .property("jakarta.persistence.jdbc.url", "jdbc:h2:mem:jpa")
+            .property("jakarta.persistence.jdbc.user", "sa")
+            .property("jakarta.persistence.jdbc.password", "")
+            .property("jakarta.persistence.schema-generation.database.action",
+                      "drop-and-create")
+            .property("hibernate.show_sql", true)
+            .property("hibernate.use_sql_comments", true);
     }
 }
 ```
 
+- `managedClass()`로 사용할 엔티티를 등록한다. 이 방식에서는 스프링이 패키지를 스캔해 주지 않는다.
+- `jakarta.persistence.*`는 표준 설정이고 `hibernate.*`는 Hibernate 옵션이다. SQL 주석을 켜면 로그에서 어떤 JPQL이 어떤 SQL로 바뀌었는지 찾기 쉽다.
+- Hibernate는 JDBC 메타데이터를 읽어 H2 방언을 선택한다. 방언은 시퀀스, 페이징처럼 DB마다 문법이 다른 부분을 처리한다.
+
+**`drop-and-create`는 팩토리를 만들 때 기존 테이블을 지우고 다시 만든다.** 이 예제는 테스트 전용 인메모리 DB를 써서 H2 서버를 따로 띄울 필요가 없다. H2 콘솔과 데이터를 공유하려면 별도 실습 DB를 파일 모드(`jdbc:h2:~/jpabasic`)로 한 번 생성한 뒤 TCP 서버를 띄우고, 콘솔과 애플리케이션 모두 `jdbc:h2:tcp://localhost/~/jpabasic`으로 접속한다. 기존 데이터를 유지해야 한다면 자동 삭제 설정부터 빼야 한다.
+
+### 회원 한 명의 저장부터 삭제까지
+
+`JpaMain.java`에서는 저장, 수정, 삭제를 세 트랜잭션으로 나눈다. 다음 트랜잭션에는 회원의 ID만 넘긴다. 그래야 방금 변경한 객체를 그대로 보고 있는지 헷갈리지 않는다.
+
 ```java
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.EntityManagerFactory;
-import jakarta.persistence.EntityTransaction;
-import jakarta.persistence.Persistence;
+package blog.jpa;
 
 public class JpaMain {
-
     public static void main(String[] args) {
-        EntityManagerFactory emf =
-                Persistence.createEntityManagerFactory("jpa-blog");
-
-        try (emf; EntityManager em = emf.createEntityManager()) {
-            EntityTransaction tx = em.getTransaction();
-
-            try {
-                tx.begin();
-
+        try (var emf = JpaConfig.configuration().createEntityManagerFactory()) {
+            Long id = emf.callInTransaction(em -> {
                 Member member = new Member("준석");
                 em.persist(member);
+                System.out.println("발급된 ID = " + member.getId());
+                return member.getId();
+            });
 
-                tx.commit();
-            } catch (RuntimeException e) {
-                if (tx.isActive()) {
-                    tx.rollback();
-                }
-                throw e;
-            }
+            emf.runInTransaction(em -> {
+                Member member = em.find(Member.class, id);
+                member.changeName("준석2");
+            });
+
+            emf.runInTransaction(em -> {
+                Member member = em.find(Member.class, id);
+                System.out.println("다시 읽은 이름 = " + member.getName());
+                em.remove(member);
+            });
         }
     }
 }
 ```
 
-`persist()`는 객체를 영속성 컨텍스트에 등록한다. `IDENTITY` 전략은 DB에 행을 넣어야 식별자를 알 수 있으므로 `persist()` 시점에 `INSERT`가 실행될 수 있다. 반면 시퀀스 전략은 식별자를 미리 확보한 뒤 SQL을 커밋 시점까지 모을 수 있다. 이 차이가 JPA를 이해하는 첫 번째 중요한 지점이다.
+```bash
+./gradlew run
+```
 
-## 영속성 컨텍스트: JPA의 핵심 동작 원리
+테이블 생성 SQL과 별칭을 생략하면 다음 순서가 보인다.
+
+```sql
+-- 첫 번째 트랜잭션
+select next value for member_seq;
+-- 여기서 자바 콘솔에 발급된 ID가 찍힌다.
+insert into member (name, id) values (?, ?);
+
+-- 두 번째 트랜잭션
+select id, name from member where id = ?;
+update member set name = ? where id = ?;
+
+-- 세 번째 트랜잭션
+select id, name from member where id = ?;
+delete from member where id = ?;
+```
+
+`persist()`를 호출하고 ID를 출력한 뒤에 `INSERT`가 보인다. 두 번째 트랜잭션에서는 `changeName()`만 호출했는데 `UPDATE`가 실행된다. 세 번째 트랜잭션에서 읽은 이름은 `준석2`다. 삭제 후 새 트랜잭션에서 같은 ID로 `find()`를 호출하면 `null`이 돌아온다.
+
+### 트랜잭션 경계 읽기
+
+결과를 돌려받을 때는 `callInTransaction()`, 반환값이 없을 때는 `runInTransaction()`을 쓴다. 위처럼 애플리케이션이 로컬 트랜잭션을 관리하는 환경에서 두 메서드는 호출마다 새 `EntityManager`를 만들고 트랜잭션을 시작한다. 람다가 정상 종료하면 커밋을 시도하고 예외가 나면 롤백한 뒤 예외를 전달한다. 어느 쪽이든 `EntityManager`는 닫힌다.
+
+두 번째 호출에서 일어난 일을 직접 풀어 쓰면 다음과 같다. 두 방식을 한 트랜잭션에 섞어 쓰지 않는다.
+
+```java
+try (var em = emf.createEntityManager()) {
+    var tx = em.getTransaction();
+    try {
+        tx.begin();
+        Member member = em.find(Member.class, id);
+        member.changeName("준석2");
+        tx.commit();
+    } catch (RuntimeException e) {
+        if (tx.isActive()) {
+            tx.rollback();
+        }
+        throw e;
+    }
+}
+```
+
+`EntityManagerFactory`는 매핑 분석 등 초기 비용이 크고 여러 스레드가 공유할 수 있다. 보통 영속성 유닛마다 하나를 만들어 애플리케이션이 끝날 때 닫는다. 직접 만든 `EntityManager`는 스레드 간에 공유하지 않는다. 세 호출 중 마지막 호출이 실패해도 이미 커밋한 앞의 두 작업은 남는다. 모두 함께 성공해야 하는 작업이라면 한 트랜잭션에 묶는다.
+
+## 영속성 컨텍스트의 동작 원리
 
 ### 엔티티의 네 가지 상태
 
-영속성 컨텍스트는 **엔티티를 식별하고 상태 변화를 추적하는 논리적 공간**이다. 데이터베이스 캐시 전체가 아니라, 하나의 작업 단위 안에서 엔티티를 관리하는 1차 캐시이자 변경 추적기라고 이해하면 좋다.
+영속성 컨텍스트는 **한 작업 안에서 같은 엔티티를 식별하고 변경을 추적하는 공간**이다. `EntityManager`를 통해 이 공간에 접근한다. 예를 들어 `em.contains(member)`로 해당 인스턴스가 지금 관리되고 있는지 확인할 수 있다.
 
 {{< mermaid >}}
 stateDiagram-v2
     [*] --> 비영속: new
     비영속 --> 영속: persist()
-    영속 --> 준영속: detach() / clear() / close()
-    준영속 --> 영속: merge()가 반환한 객체
+    영속 --> 준영속: detach()
     영속 --> 삭제: remove()
-    삭제 --> [*]: flush() 뒤 DELETE
-    영속 --> 영속: find() / 변경 감지 / flush()
 {{< /mermaid >}}
 
 | 상태 | 의미 | 영속성 컨텍스트 기능 |
@@ -279,11 +290,11 @@ stateDiagram-v2
 | 비영속(new/transient) | `new`로 만든 일반 객체 | 없음 |
 | 영속(managed) | `persist()`했거나 조회된 객체 | 1차 캐시, 변경 감지, 지연 로딩 |
 | 준영속(detached) | 한때 영속이었지만 컨텍스트에서 분리 | 변경 감지·지연 로딩 불가 |
-| 삭제(removed) | 삭제 예약된 영속 객체 | 플러시 때 `DELETE` 실행 |
+| 삭제(removed) | 삭제를 요청한 객체 | 플러시 때 `DELETE` 실행 |
 
 ### 1차 캐시와 동일성 보장
 
-영속성 컨텍스트는 엔티티를 대략 `(엔티티 타입, 기본 키)`로 구분해 보관한다.
+영속성 컨텍스트는 엔티티를 대략 `(엔티티 타입, 기본 키)`로 구분해 보관한다. 아래 예제들은 서로 독립적이다. 앞의 `JpaMain`은 마지막에 회원을 삭제하므로, 조회 예제에서는 ID가 `1L`인 회원을 미리 저장해 두었다고 가정한다.
 
 ```java
 Member first = em.find(Member.class, 1L);  // DB 조회 후 1차 캐시에 저장
@@ -292,11 +303,13 @@ Member second = em.find(Member.class, 1L); // 1차 캐시에서 반환
 System.out.println(first == second); // true
 ```
 
-같은 영속성 컨텍스트에서는 같은 식별자의 엔티티에 대해 같은 자바 인스턴스를 반환한다. 이것이 **동일성 보장**이다. 다만 1차 캐시는 `EntityManager` 범위의 짧은 캐시이므로 애플리케이션 전체 조회 성능을 높이는 용도로 과장해서 이해하면 안 된다.
+같은 영속성 컨텍스트 안에서 관리 중인 엔티티를 같은 ID로 찾으면 같은 자바 인스턴스가 돌아온다. 이것이 **동일성 보장**이다. 다른 요청에서 만든 새 영속성 컨텍스트와 1차 캐시를 공유하지 않는다.
+
+`find()` 대신 `select m from Member m where m.id = :id`를 실행하면 어떨까? Hibernate는 보통 JPQL의 조건을 DB에서 평가하므로 `SELECT`가 실행된다. 그래도 결과에 이미 관리 중인 회원이 포함되면 그 인스턴스를 돌려준다. SQL이 실행됐다는 사실만으로 기존 객체가 새 값으로 덮어써졌다고 볼 수 없다.
 
 ### 쓰기 지연과 변경 감지
 
-JPA는 영속 엔티티가 처음 관리될 때의 스냅샷을 기억한다. 플러시 시점에 현재 값과 스냅샷을 비교하고, 바뀐 엔티티의 `UPDATE`를 만든다.
+Hibernate는 기본적으로 엔티티를 읽을 때 상태를 스냅샷으로 남긴다. 플러시 시점에 현재 값과 스냅샷을 비교하고, 바뀐 엔티티의 `UPDATE`를 만든다.
 
 ```java
 tx.begin();
@@ -319,7 +332,7 @@ sequenceDiagram
     A->>PC: find(Member, 1)
     PC->>DB: SELECT
     DB-->>PC: 행 데이터
-    PC-->>A: 영속 Member + 스냅샷
+    PC-->>A: 영속 Member 반환
     A->>A: member.changeName()
     A->>PC: commit → flush
     PC->>PC: 현재 값과 스냅샷 비교
@@ -330,16 +343,51 @@ sequenceDiagram
 
 변경 감지는 편리하지만 모든 수정 SQL이 최소 컬럼만 바꾸는 것은 아니다. Hibernate는 기본적으로 엔티티의 여러 컬럼을 포함한 정적 `UPDATE`를 재사용한다. `@DynamicUpdate`로 변경 컬럼만 포함할 수 있지만 SQL 종류가 늘어 문장 캐시 효율이 떨어질 수 있으므로, 큰 엔티티에서 실제 이득을 측정한 뒤 적용한다.
 
-### 플러시와 커밋은 다르다
+### JUnit으로 플러시와 초기화 구분하기
 
-`flush()`는 영속성 컨텍스트의 변경을 SQL로 DB에 **동기화**한다. 트랜잭션을 끝내거나 1차 캐시를 비우지 않는다.
+`flush()`는 지금까지의 변경을 DB에 동기화한다. `clear()`는 관리하던 엔티티를 모두 분리한다. 어느 쪽도 트랜잭션을 끝내지 않는다.
+
+`src/test/java/blog/jpa/MemberTest.java`에 다음 테스트를 저장한다. **이름을 바꾼 뒤 플러시하지 않고** 컨텍스트를 비우면 어떤 값이 돌아올까?
 
 ```java
-em.persist(new Member("A"));
-em.flush(); // INSERT 전송, 아직 COMMIT은 아니다.
+package blog.jpa;
 
-// 같은 트랜잭션이므로 이후 예외가 나면 INSERT도 롤백된다.
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class MemberTest {
+    @Test
+    void flushAndClear() {
+        try (var emf = JpaConfig.configuration().createEntityManagerFactory()) {
+            emf.runInTransaction(em -> {
+                Member original = new Member("민지");
+                em.persist(original);
+                Long id = original.getId();
+                em.flush();
+                assertSame(original, em.find(Member.class, id));
+
+                original.changeName("수진");
+                em.clear();
+                assertFalse(em.contains(original));
+
+                Member reloaded = em.find(Member.class, id);
+                assertNotSame(original, reloaded);
+                assertEquals("민지", reloaded.getName());
+            });
+        }
+    }
+}
 ```
+
+```bash
+./gradlew test --tests blog.jpa.MemberTest
+```
+
+첫 번째 `find()`에서는 추가 `SELECT`가 없다. `flush()` 뒤에도 원래 객체가 관리되고 있기 때문이다. 두 번째 `find()`에서는 `SELECT`가 실행된다. `clear()` 직전의 이름 변경은 SQL로 전송되지 않았으므로 DB에는 여전히 ‘민지’가 남아 있다.
+
+이번에는 `em.clear()` 바로 앞에도 `em.flush()`를 넣고 마지막 기대값을 ‘수진’으로 바꿔 보자. `UPDATE` 다음에 `SELECT`가 나온다. 커밋 전에 롤백하면 처음 넣은 행과 이름 변경이 모두 취소된다.
+
+### JPQL을 실행하면 언제 플러시할까?
 
 기본 `FlushModeType.AUTO`에서는 다음 시점에 플러시가 일어날 수 있다.
 
@@ -360,7 +408,7 @@ List<Member> members = em.createQuery(
 
 ### 준영속과 `merge()`의 함정
 
-`detach`, `clear`, `close` 뒤의 엔티티는 준영속 상태다. 값을 바꿔도 변경 감지가 동작하지 않고, 초기화되지 않은 지연 로딩 프록시에 접근하면 `LazyInitializationException`이 발생할 수 있다.
+`detach(member)`는 한 객체를 분리하고, `clear()`는 관리 중인 객체를 모두 분리한다. 직접 만든 `EntityManager`를 `close()`하면 해당 영속성 컨텍스트가 종료된다. 이렇게 분리된 엔티티가 준영속 상태다. 값을 바꿔도 변경 감지가 동작하지 않고, 초기화되지 않은 지연 로딩 프록시에 접근하면 `LazyInitializationException`이 발생할 수 있다.
 
 ```java
 Member detached = em.find(Member.class, 1L);
@@ -369,7 +417,7 @@ em.detach(detached);
 detached.changeName("반영되지 않는 이름");
 ```
 
-`merge()`는 전달받은 객체를 다시 영속 상태로 바꾸는 메서드가 아니다. 전달 객체의 값을 복사한 **새로운 영속 인스턴스**를 반환한다.
+준영속 객체를 `merge()`에 넘기면 같은 식별자의 **영속 인스턴스에 값을 복사**하고 그 인스턴스를 반환한다. 이미 관리 중인 인스턴스가 있으면 그 객체를 사용한다. 원본은 준영속 상태로 남는다.
 
 ```java
 Member managed = em.merge(detached);
@@ -378,7 +426,7 @@ System.out.println(detached == managed); // false
 // 이후에는 반드시 managed를 사용해야 한다.
 ```
 
-특히 웹 요청 DTO를 엔티티로 바로 만들어 `merge()`하면 요청에 없던 필드가 `null`로 덮일 수 있다. 실무에서는 트랜잭션 안에서 엔티티를 조회하고, 허용한 필드만 명시적으로 변경하는 방식을 우선한다.
+웹 요청 DTO를 엔티티로 바로 만들어 `merge()`하면 요청에 없던 필드가 `null`로 덮일 수 있다. 실무에서는 트랜잭션 안에서 엔티티를 조회하고, 허용한 필드만 명시적으로 변경하는 방식을 우선한다.
 
 ```java
 @Transactional
@@ -405,7 +453,7 @@ SET name = ?, version = version + 1
 WHERE id = ? AND version = ?;
 ```
 
-수정된 행이 0개면 다른 트랜잭션이 먼저 버전을 올린 것이므로 `OptimisticLockException`이 발생한다. 충돌이 드문 일반 업무에서는 긴 DB 락보다 낙관적 락이 유리하다. 예외가 발생하면 사용자에게 재시도를 안내하거나, 멱등성을 보장한 범위에서 제한적으로 재시도한다.
+다른 트랜잭션이 먼저 버전을 올리거나 행을 삭제하면 조건에 맞는 행이 0개가 된다. 이때 플러시나 커밋 과정에서 `OptimisticLockException`이 발생할 수 있다. 충돌이 드문 일반 업무에서는 긴 DB 락보다 낙관적 락이 유리하다. 예외가 발생하면 사용자에게 재시도를 안내하거나, 멱등성을 보장한 범위에서 제한적으로 재시도한다.
 
 ## 엔티티와 컬럼 매핑
 
@@ -413,7 +461,7 @@ WHERE id = ? AND version = ?;
 
 이식성 있는 엔티티는 다음 규칙을 지키는 편이 좋다.
 
-- `@Entity`와 기본 키 `@Id`가 있어야 한다.
+- `@Entity`를 선언하고 상속 계층에 기본 키(`@Id` 또는 `@EmbeddedId`)를 매핑한다.
 - `public` 또는 `protected` 기본 생성자를 둔다.
 - 프록시 기반 지연 로딩을 고려해 클래스와 영속 메서드를 `final`로 만들지 않는다.
 - `enum`, 인터페이스, 비정적 내부 클래스는 엔티티로 사용하지 않는다.
@@ -424,7 +472,7 @@ Hibernate의 바이트코드 향상 기능은 일부 제약을 완화하지만, 
 
 ### 필드 접근과 프로퍼티 접근
 
-JPA는 `@Id`가 필드에 있으면 필드 접근, getter에 있으면 프로퍼티 접근을 기본으로 선택한다.
+매핑 어노테이션을 필드에 두면 필드 접근, getter에 두면 프로퍼티 접근을 기본으로 선택한다. 앞의 `Member`처럼 `@Id`를 포함한 매핑을 필드에 모아 두면 JPA가 필드를 직접 읽고 쓴다.
 
 ```java
 @Id // 필드 접근
@@ -442,11 +490,13 @@ public Long getId() {
 
 ### 자주 쓰는 필드 매핑
 
+아래는 가입 정보까지 저장하는 회원의 예다. 첫 실습과는 별개로 매핑할 필드만 발췌했다. 이후 JPQL에서 `age`, `email`, `status`를 사용하는 예제는 이 속성이 있는 모델을 가정한다. `MemberStatus`는 `ACTIVE`와 `INACTIVE`를 갖는 enum이다.
+
 ```java
 @Entity
 @Table(
     name = "member",
-    indexes = @Index(name = "idx_member_email", columnList = "email"),
+    indexes = @Index(name = "idx_member_status", columnList = "status"),
     uniqueConstraints = @UniqueConstraint(
         name = "uk_member_email",
         columnNames = "email"
@@ -475,8 +525,9 @@ public class Member {
     private MemberStatus status;
 
     @Column(nullable = false, updatable = false)
-    private Instant createdAt;
+    private Instant createdAt = Instant.now();
 
+    private Integer age;
     private LocalDate birthday;
 
     @Lob
@@ -489,9 +540,23 @@ public class Member {
 
 - `@Column(nullable = false, length = ...)`는 DDL 생성 정보이면서 스키마 의도를 문서화한다. 실제 운영 제약조건도 마이그레이션에 반드시 반영한다.
 - enum은 순서가 바뀌면 기존 데이터 의미가 달라지는 `ORDINAL` 대신 `STRING`을 사용한다.
-- 새 코드에서는 `java.util.Date`와 `@Temporal`보다 `java.time` 타입을 사용한다.
+- 새 코드에서는 `java.util.Date`와 `@Temporal`보다 `java.time` 타입을 사용한다. Jakarta Persistence 3.2는 `Instant`와 `Year`도 기본 타입으로 지원하고 `@Temporal`은 사용 중단을 권고한다.
 - 큰 문자열과 바이너리는 `@Lob`으로 매핑할 수 있지만, 실제 DB 컬럼 타입과 지연 로딩 여부를 확인한다.
 - `@Transient`는 DB 매핑에서 제외한다. 자바의 `transient`와 목적이 완전히 같지는 않다.
+
+### 자바 필드명과 실제 컬럼명
+
+`createdAt`이라는 필드를 추가하면 DB에 `created_at`이 생길까? 순수 Hibernate의 기본 물리 이름 전략은 주어진 이름을 그대로 사용한다. DB에서 대소문자를 바꿔 표시하더라도 밑줄이 자동으로 생기지는 않는다. 기존 테이블에 맞추려면 `@Column(name = "created_at")`으로 지정한다.
+
+프로젝트 전체에 같은 규칙을 적용하려면 다음 Hibernate 설정을 사용할 수 있다. 이후 예제에서 `configuration`은 `JpaConfig.configuration()`이 반환한 설정 객체다. 속성은 `createEntityManagerFactory()`를 호출하기 전에 추가한다.
+
+```java
+var configuration = JpaConfig.configuration();
+configuration.property("hibernate.physical_naming_strategy",
+    "org.hibernate.boot.model.naming.PhysicalNamingStrategySnakeCaseImpl");
+```
+
+물리 이름 전략은 명시한 이름에도 적용된다. 기존 DB에 연결한다면 생성된 SQL에서 테이블명과 컬럼명을 확인한다. JPQL에서는 어느 경우든 자바 속성명인 `m.createdAt`을 쓴다.
 
 ### 속성 변환기 `AttributeConverter`
 
@@ -551,9 +616,47 @@ private UUID id;
 
 레거시 스키마처럼 여러 컬럼이 함께 기본 키를 이룬다면 `@EmbeddedId` 또는 `@IdClass`를 사용할 수 있다. 복합 키 클래스는 DB의 값 동등성과 일치하는 `equals()`와 `hashCode()`를 반드시 구현해야 한다. 새로 설계할 수 있는 시스템에서는 연관관계와 캐시 키가 단순해지는 단일 대리 키를 우선하고, 업무상 유일성은 별도 `UNIQUE` 제약조건으로 보장하는 편이 관리하기 쉽다.
 
+### 시퀀스 할당과 JDBC 배치 구분하기
+
+첫 예제의 `allocationSize = 50`은 식별자를 확보하는 단위다. Hibernate가 DDL을 만들면 H2에는 `create sequence member_seq start with 1 increment by 50`이 실행된다. 기존 시퀀스를 사용한다면 실제 증가 폭과 매핑이 맞는지 확인한다.
+
+`MemberTest`에 새 `@Test` 메서드를 만들고 다음 코드로 빈 DB에 회원 세 명을 저장해 보자. 이 설정에서 Hibernate는 시퀀스 값 `1`과 `51`을 가져와 첫 회원에게 `1`을, 다음 회원들에게 `2`와 `3`을 할당한다. 처음 세 명을 저장할 때 시퀀스 조회가 두 번 보이는 이유다. 남은 번호를 쓰기 전에 애플리케이션이 종료되면 번호에 빈칸이 생길 수 있다.
+
+```java
+try (var emf = JpaConfig.configuration()
+        .property("hibernate.jdbc.batch_size", 10)
+        .createEntityManagerFactory()) {
+    emf.runInTransaction(em -> {
+        for (String name : java.util.List.of("민지", "수진", "지호")) {
+            em.persist(new Member(name));
+        }
+    });
+}
+```
+
+| 설정 | 무엇을 묶는가? |
+| --- | --- |
+| `@SequenceGenerator(allocationSize = 50)` | ID를 미리 확보해 시퀀스 조회 횟수를 줄인다. |
+| `hibernate.jdbc.batch_size = 10` | 같은 모양의 `INSERT`나 `UPDATE`를 JDBC 배치로 실행한다. |
+| `hibernate.default_batch_fetch_size = 10` | 여러 프록시나 컬렉션을 후속 `SELECT`로 함께 읽는다. |
+
+쓰기 지연은 SQL을 실행할 시점을 늦춘다. 그 SQL을 실제로 묶어서 보내는 일은 JDBC 배치가 담당한다. `show_sql`에 `INSERT`가 세 줄 보여도 배치 여부는 알 수 없다. Hibernate는 `IDENTITY`로 생성한 키를 각 행에서 받아야 하는 경우 해당 `INSERT`를 배치 처리하지 않는다.
+
+실습에서 배치 처리를 확인하려면 `src/test/resources/logback-test.xml`에 아래 설정을 넣고 `./gradlew test --info`로 해당 테스트를 실행한다. 회원 세 명을 저장한 테스트에서 `Executing JDBC batch (3 / 10)`이 한 번 출력됐다.
+
+```xml
+<configuration>
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder><pattern>%level %logger %msg%n</pattern></encoder>
+    </appender>
+    <logger name="org.hibernate.orm.jdbc.batch" level="TRACE"/>
+    <root level="WARN"><appender-ref ref="CONSOLE"/></root>
+</configuration>
+```
+
 ### 스키마 자동 생성은 개발·테스트 전용이다
 
-대표적인 Hibernate `hbm2ddl` 동작은 다음과 같다.
+시작 예제의 `jakarta.persistence.schema-generation.database.action`은 표준 속성이다. 표준의 `create`는 생성만 하고 `drop-and-create`가 삭제 후 생성이다. **Hibernate 전용 `hibernate.hbm2ddl.auto`에서는 `create`의 의미가 다르다.**
 
 | 값 | 동작 | 사용 범위 |
 | --- | --- | --- |
@@ -571,49 +674,19 @@ private UUID id;
 
 연관관계를 매핑하기 전에 다음 순서로 생각한다.
 
-1. **다중성:** 다대일, 일대다, 일대일, 다대다 중 무엇인가?
-2. **방향:** 어느 객체에서 어느 객체로 탐색해야 하는가?
-3. **주인:** 양방향 객체 관계 중 어느 참조가 외래 키를 쓸 것인가?
+1. 두 객체의 **다중성**은 다대일, 일대다, 일대일, 다대다 중 무엇인가?
+2. 객체를 탐색할 **방향**은 한쪽인가, 양쪽인가?
+3. 양방향일 때 어느 참조가 외래 키를 관리하는 **주인**인가?
 
 테이블은 외래 키 하나로 양쪽 방향 조인이 가능하다. 객체의 양방향 관계는 실제로 `Member → Team`, `Team → Member`라는 **서로 독립적인 단방향 참조 두 개**다. 그래서 JPA는 둘 중 하나만 외래 키를 변경하도록 주인을 정한다.
 
-### 다대일 단방향이 출발점이다
+### 외래 키 하나에 참조 두 개 매핑하기
 
-여러 회원이 한 팀에 속하므로 회원 쪽이 다(N), 팀 쪽이 일(1)이다. 외래 키 `member.team_id`가 있는 `Member.team`이 연관관계의 주인이다.
-
-```java
-@Entity
-@Table(name = "member")
-public class Member {
-
-    @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
-    private Long id;
-
-    @Column(nullable = false)
-    private String name;
-
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "team_id", nullable = false)
-    private Team team;
-
-    protected Member() {
-    }
-
-    public Member(String name, Team team) {
-        this.name = name;
-        this.team = team;
-    }
-
-    void assignTeam(Team team) {
-        this.team = team;
-    }
-}
-```
+첫 실습의 `Member`에 팀을 추가해 보자. 아직 팀이 없는 회원도 허용한다. 회원에서 팀으로만 이동한다면 `Member.team`에 `@ManyToOne`과 `@JoinColumn`을 붙이는 것만으로 충분하다. 여기에 팀별 회원 목록도 필요해졌다고 가정한다.
 
 {{< mermaid >}}
 erDiagram
-    TEAM ||--o{ MEMBER : "members / team"
+    TEAM |o--o{ MEMBER : "members / team"
     TEAM {
         bigint id PK
         varchar name
@@ -625,53 +698,96 @@ erDiagram
     }
 {{< /mermaid >}}
 
-이 매핑만으로 저장과 `member.getTeam()` 탐색은 끝난다. 팀에서 회원 목록을 탐색해야 할 때만 반대 방향을 추가한다.
+`Member.java` 안에 다음 필드와 메서드를 추가한다. 회원이 팀을 옮기면 이전 팀의 목록에서 빼고 새 팀의 목록에 넣는다. `changeTeam(null)`은 탈퇴다.
 
 ```java
+@ManyToOne(fetch = FetchType.LAZY)
+@JoinColumn(name = "team_id")
+private Team team;
+
+public Team getTeam() { return team; }
+
+public void changeTeam(Team next) {
+    if (team == next) return;
+    if (team != null) team.removeInternal(this);
+    team = next;
+    if (next != null) next.addInternal(this);
+}
+```
+
+같은 패키지에 `Team.java`를 만든다. 외부에서는 목록을 읽기만 하고, 변경은 `Member.changeTeam()` 한 곳에서 시작하도록 한다.
+
+```java
+package blog.jpa;
+
+import jakarta.persistence.*;
+import java.util.*;
+
 @Entity
 @Table(name = "team")
 public class Team {
-
-    @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Id @GeneratedValue(strategy = GenerationType.SEQUENCE)
     private Long id;
-
-    @Column(nullable = false)
     private String name;
 
     @OneToMany(mappedBy = "team")
     private List<Member> members = new ArrayList<>();
 
-    protected Team() {
+    protected Team() {}
+    public Team(String name) { this.name = name; }
+    public Long getId() { return id; }
+    public String getName() { return name; }
+    public List<Member> getMembers() {
+        return Collections.unmodifiableList(members);
     }
 
-    public Team(String name) {
-        this.name = name;
-    }
-
-    public void addMember(Member member) {
-        members.add(member);
-        member.assignTeam(this); // 주인 쪽도 반드시 바꾼다.
-    }
+    void addInternal(Member member) { members.add(member); }
+    void removeInternal(Member member) { members.remove(member); }
 }
 ```
 
-`mappedBy = "team"`의 `team`은 컬럼명이 아니라 `Member`의 필드명이다. `Team.members`는 읽기용 역방향이고, 외래 키를 변경하는 SQL은 주인인 `Member.team`의 값으로 결정된다.
+마지막으로 `JpaConfig`의 `.managedClass(Member.class)` 다음 줄에 `.managedClass(Team.class)`를 추가한다. 두 엔티티가 같은 영속성 유닛에 속해야 한다.
+
+`mappedBy = "team"`은 `Member`의 **자바 필드명**을 가리킨다. 외래 키 컬럼명은 `team_id`다. `Team.members`를 추가해도 테이블 구조는 바뀌지 않는다. 그럼 두 참조가 서로 다른 팀을 가리키면 어느 쪽이 DB에 저장될까?
+
+### 팀 이동을 메모리와 DB 양쪽에서 검증하기
+
+아래 코드는 비어 있는 DB에서 `emf.runInTransaction`의 람다 안에 넣는다.
 
 ```java
-Team team = new Team("Backend");
-em.persist(team);
+Team api = new Team("API");
+Team web = new Team("Web");
+em.persist(api);
+em.persist(web);
 
-Member member = new Member("준석", team);
-team.addMember(member); // 메모리의 양쪽 그래프도 일치시킨다.
+Member member = new Member("민지");
+member.changeTeam(api);
 em.persist(member);
+em.flush(); // 최초 소속을 DB에 기록
+
+member.changeTeam(web);
+System.out.println(api.getMembers().size()); // 0
+System.out.println(web.getMembers().size()); // 1
+
+Long id = member.getId();
+em.flush(); // UPDATE member ... team_id = ?
+em.clear();
+System.out.println(em.find(Member.class, id).getTeam().getName()); // Web
 ```
 
-역방향 컬렉션에만 추가하면 DB 외래 키는 바뀌지 않는다. 반대로 주인만 설정하면 DB는 맞지만, 아직 플러시·재조회하지 않은 현재 메모리에서 `team.getMembers()`가 비어 있을 수 있다. 그래서 연관관계 편의 메서드에서 양쪽을 함께 맞춘다.
+| 변경한 곳 | 재조회 전 자바 객체 | 플러시 후 `member.team_id` |
+| --- | --- | --- |
+| 역방향 목록만 변경 | 목록만 Web으로 이동 | API의 ID |
+| `Member.team`만 변경 | 이미 읽은 두 팀의 목록은 그대로 | Web의 ID |
+| `changeTeam(web)` 호출 | 양쪽 참조가 일치 | Web의 ID |
+
+**외래 키를 쓰는 주인은 `Member.team`이다.** 재조회만 검사하면 두 번째 경우를 놓치고, 자바 목록만 검사하면 첫 번째 경우를 놓친다. 편의 메서드를 양쪽에서 서로 호출하면 무한 재귀가 생기므로 내부 메서드는 목록만 바꾼다.
+
+이 방법은 목록을 다루는 비용도 있다. 기존 팀의 지연 로딩 컬렉션에서 회원을 지울 때 추가 조회가 생길 수 있다. 회원 수가 많고 목록은 검색 화면에서만 필요하다면 역방향 컬렉션을 생략하고 `where m.team = :team`으로 필요한 페이지만 조회해도 된다.
 
 ### 단방향을 우선하고 양방향은 필요할 때 추가한다
 
-양방향 매핑은 조회 편의 기능이지 더 고급스러운 설계의 증거가 아니다. 양쪽 참조가 많아지면 다음 문제가 커진다.
+양방향 매핑은 양쪽에서 탐색할 때 편리하지만 관리할 참조가 늘어난다.
 
 - JSON 직렬화가 `Member → Team → members → Team`으로 무한 순환한다.
 - Lombok `@Data`가 연관관계를 포함한 `toString`, `equals`, `hashCode`를 만들어 지연 로딩과 재귀를 일으킨다.
@@ -681,7 +797,7 @@ em.persist(member);
 
 ### 일대다 단방향보다 다대일을 선택한다
 
-외래 키는 항상 다(N) 쪽 테이블에 있다. 그런데 일(1) 쪽 컬렉션만 주인으로 두면 한 객체가 다른 테이블의 외래 키를 관리하게 되어 추가 `UPDATE`가 발생하고 SQL을 이해하기 어려워진다.
+같은 관계를 `Member.team` 없이 `Team.members` 하나로 매핑해 보자. `@JoinColumn`을 지정하면 외래 키는 여전히 다(N) 쪽 테이블에 있지만, 일(1) 쪽 컬렉션이 그 값을 관리한다. Hibernate가 회원을 먼저 저장한 다음 `team_id`를 채우는 `UPDATE`를 추가로 실행할 수 있다.
 
 ```java
 // 가능하지만 일반적으로 권장하지 않는다.
@@ -690,7 +806,7 @@ em.persist(member);
 private List<Member> members = new ArrayList<>();
 ```
 
-대부분은 `Member.team`을 주인으로 하는 다대일 단방향 또는 다대일 양방향이 더 자연스럽다.
+이 단방향 매핑에서 `@JoinColumn`까지 생략하면 기본적으로 별도 조인 테이블을 사용한다. 의도한 스키마가 `member.team_id` 하나라면 `Member.team`을 주인으로 두는 편이 단순하다.
 
 ### 일대일 관계
 
@@ -702,7 +818,9 @@ private List<Member> members = new ArrayList<>();
 private Profile profile;
 ```
 
-DB의 `UNIQUE` 제약조건이 실제 일대일을 보장한다. 대상 테이블에 외래 키가 있는 역방향 일대일은 프록시만으로 존재 여부를 알기 어려워 구현체가 즉시 조회할 수 있다. 지연 로딩이 중요한 관계라면 SQL을 확인하고, 필요하면 공유 기본 키 `@MapsId`나 모델 변경도 검토한다.
+`member.profile_id`에 `UNIQUE`를 두면 두 회원이 같은 프로필을 참조할 수 없다. 반대로 `profile.member_id`에 외래 키를 뒀다면 `Profile.member`가 주인이다. 이때 회원에서 프로필을 탐색하려면 `Member.profile`에 `@OneToOne(mappedBy = "member", fetch = FetchType.LAZY)`를 지정한다.
+
+대상 테이블에 외래 키가 있는 역방향 일대일은 프록시만으로 존재 여부를 알기 어려워 구현체가 즉시 조회할 수 있다. 지연 로딩이 중요한 관계라면 SQL을 확인하고, 필요하면 공유 기본 키 `@MapsId`나 모델 변경도 검토한다.
 
 ### 다대다는 연결 엔티티로 푼다
 
@@ -734,8 +852,10 @@ public class OrderItem {
     @Column(nullable = false)
     private int quantity;
 
-    @Column(nullable = false, precision = 19, scale = 2)
+    @Column(name = "order_price", nullable = false, precision = 19, scale = 2)
     private BigDecimal orderPrice;
+
+    void assignOrder(PurchaseOrder order) { this.order = order; }
 }
 ```
 
@@ -759,24 +879,38 @@ erDiagram
     }
 {{< /mermaid >}}
 
-### `cascade`와 `orphanRemoval`은 소유 관계에만 쓴다
+주문 가격은 주문 시점의 상품 가격을 복사해 보관한다. 나중에 상품의 판매가가 올라도 과거 주문 금액은 바뀌면 안 된다. 위의 복합 유니크 제약은 주문 한 건에 같은 상품을 한 줄로 합치는 규칙이다. 옵션별로 나눠 담는다면 제약에 옵션도 반영해야 한다.
 
-영속성 전이는 연관관계 주인과 별개의 기능이다. 부모를 저장하거나 삭제할 때 자식의 생명주기 작업도 함께 전달할 뿐이다.
+### 영속성 전이와 고아 객체 제거
+
+`PurchaseOrder`가 주문 항목의 생명주기를 관리한다고 하자. 외래 키 `order_item.order_id`를 쓰는 쪽은 여전히 `OrderItem.order`다.
 
 ```java
-@OneToMany(
-    mappedBy = "order",
-    cascade = CascadeType.ALL,
-    orphanRemoval = true
-)
+// PurchaseOrder 내부
+@OneToMany(mappedBy = "order", cascade = CascadeType.PERSIST,
+           orphanRemoval = true)
 private List<OrderItem> orderItems = new ArrayList<>();
+
+public void addItem(OrderItem item) {
+    orderItems.add(item);
+    item.assignOrder(this);
+}
+
+public void removeItem(OrderItem item) {
+    if (orderItems.remove(item)) {
+        item.assignOrder(null);
+    }
+}
 ```
 
-- `cascade = PERSIST`: 주문을 저장할 때 새 주문 항목도 저장한다.
-- `cascade = REMOVE`: 주문을 삭제할 때 주문 항목도 삭제한다.
-- `orphanRemoval = true`: 컬렉션에서 제거되어 부모와 관계가 끊긴 항목을 삭제한다.
+| 동작 | 적용되는 규칙 |
+| --- | --- |
+| 새 주문에 항목을 넣고 `persist(order)` | `PERSIST`가 새 항목까지 저장한다. |
+| 이미 저장된 주문에서 관리 중인 항목 한 개를 제거 | `orphanRemoval`이 플러시 때 해당 항목을 삭제한다. |
+| `remove(order)`로 주문 자체를 삭제 | `orphanRemoval = true`이면 자식 삭제도 전파된다. `REMOVE`를 따로 붙일 필요가 없다. |
+| 주문 상태만 `CANCELED`로 변경 | 상태를 바꿔도 항목은 그대로 남는다. |
 
-이 조합은 자식이 부모 한 곳에서만 소유되고 독립적으로 공유되지 않는 **애그리거트 내부**에서 유용하다. 여러 부모가 공유하는 `Product`, `Category`, `Member`까지 `CascadeType.REMOVE`로 연결하면 예상치 못한 연쇄 삭제가 발생한다.
+`cascade = REMOVE`만 쓰면 부모를 삭제할 때만 삭제가 전파된다. 목록에서 항목만 빼는 작업에는 적용되지 않는다. `orphanRemoval`은 `@OneToOne`과 `@OneToMany`에서 한 부모에게만 속하는 자식에 사용한다. 다른 주문도 참조하는 `Product`까지 연쇄 삭제하면 안 된다.
 
 ## 상속 관계와 공통 매핑
 
@@ -821,10 +955,19 @@ public class Book extends Product {
     private String author;
 
     private String isbn;
+
+    public String getAuthor() { return author; }
 }
 ```
 
-부모 타입으로 조회하면 Hibernate가 자식 테이블을 조인해 실제 하위 타입을 만든다.
+책 한 권을 저장하면 공통 정보와 책 전용 정보가 같은 ID로 나뉘어 들어간다. `@DiscriminatorColumn`은 상품 종류를 적을 컬럼을, `@DiscriminatorValue`는 책에 쓸 값을 정한다. 매핑에 따른 SQL을 단순화하면 다음과 같다.
+
+```sql
+insert into product (id, name, price, product_type) values (10, 'JPA 입문', 20000, 'BOOK');
+insert into book (id, author, isbn) values (10, '김작가', '1234');
+```
+
+`Book`을 조회할 때는 `product.id = book.id`로 두 테이블을 조인한다. 부모 타입으로 조회하면 Hibernate는 하위 타입에 맞는 객체를 만든다.
 
 ```java
 Product product = em.find(Product.class, productId);
@@ -834,9 +977,9 @@ if (product instanceof Book book) {
 }
 ```
 
-상속 계층이 작고 조회가 압도적으로 많으면 단일 테이블 전략이 더 나을 수 있다. 전략은 어노테이션의 취향 문제가 아니라 실제 데이터 분포, 쿼리 패턴, 무결성 조건을 기준으로 선택한다. 구현 클래스별 테이블 전략은 부모 타입 FK와 다형성 조회가 어려워 일반적인 업무 시스템에서는 거의 선택하지 않는다.
+상속 계층이 작고 조회가 압도적으로 많으면 단일 테이블 전략이 더 나을 수 있다. 실제 데이터 분포, 쿼리 패턴, 무결성 조건을 기준으로 선택한다. 구현 클래스별 테이블 전략은 부모 타입 FK와 다형성 조회가 어려워 일반적인 업무 시스템에서는 거의 선택하지 않는다.
 
-### `@MappedSuperclass`는 상속 매핑이 아니다
+### `@MappedSuperclass`로 공통 컬럼 공유하기
 
 등록 시각, 수정 시각처럼 여러 엔티티가 공유하는 **매핑 정보만 상속**할 때 사용한다. `BaseEntity` 자체는 엔티티가 아니며 조회할 수 없다.
 
@@ -863,6 +1006,8 @@ public abstract class BaseEntity {
     }
 }
 ```
+
+`Member extends BaseEntity`와 `Team extends BaseEntity`로 선언하면 각 테이블에 등록·수정 시각 컬럼이 생긴다. 앞에서 `Member`에 직접 선언한 `createdAt`은 중복되므로 제거한다. `select p from Product p`는 가능하지만 `select b from BaseEntity b`는 실행할 수 없다.
 
 Spring Data JPA를 사용한다면 `@CreatedDate`, `@LastModifiedDate`와 auditing 기능을 사용할 수도 있다. 어떤 방식을 쓰든 DB 기본값, 애플리케이션 시간대, 배치·네이티브 SQL이 생성한 데이터까지 같은 규칙을 따르는지 결정해야 한다.
 
@@ -915,9 +1060,11 @@ private Address homeAddress;
 public void moveTo(Address newAddress) {
     this.homeAddress = newAddress;
 }
+
+public Address getHomeAddress() { return homeAddress; }
 ```
 
-`record`는 생성 이후 상태를 바꿀 수 없고 값 기반 `equals()`와 `hashCode()`를 제공하므로 값 타입에 잘 맞는다. 일반 클래스로 만든다면 모든 필드를 생성자에서 받고 setter를 제거하며 `equals()`와 `hashCode()`를 값 기준으로 구현한다.
+`record`는 각 구성 요소의 참조를 고정하고 값 기반 `equals()`와 `hashCode()`를 제공한다. 여기서는 구성 요소가 모두 불변인 `String`이라 주소 전체도 불변이다. 가변 리스트를 담는다면 방어적 복사도 필요하다. 일반 클래스로 만든다면 모든 필드를 생성자에서 받고 setter를 제거하며 `equals()`와 `hashCode()`를 값 기준으로 구현한다.
 
 같은 값 타입을 한 엔티티에서 두 번 사용하면 컬럼 이름이 겹친다. `@AttributeOverride`로 재정의한다.
 
@@ -940,31 +1087,23 @@ public void moveTo(Address newAddress) {
 private Address workAddress;
 ```
 
-### 값 타입은 불변으로 만든다
+### 배송 당시의 주소를 어떻게 보존할까?
 
-가변 `Address` 인스턴스를 두 회원이 공유하면 한 회원의 주소 변경이 다른 회원에게도 전파되는 부작용이 생긴다.
-
-```java
-// 피해야 할 구조
-Address shared = new Address("서울", "테헤란로", "00000");
-memberA.setAddress(shared);
-memberB.setAddress(shared);
-
-shared.setCity("부산"); // 두 회원의 주소가 함께 바뀔 수 있다.
-```
-
-값 타입은 수정하지 말고 새 값으로 교체한다.
+회원이 이사해도 이미 발송한 주문의 배송지가 바뀌면 안 된다. 회원과 배송이 가변 주소 객체 하나를 공유하면 `setCity()` 호출 한 번에 양쪽 도시가 바뀐다. 위의 불변 `Address`를 쓰면 배송지에는 주문 당시의 값을 남겨 두고 회원의 주소만 교체할 수 있다.
 
 ```java
-Address oldAddress = member.getHomeAddress();
-member.moveTo(new Address(
-        "부산",
-        oldAddress.street(),
-        oldAddress.zipcode()
-));
+Address home = new Address("서울", "한강로", "04300");
+Address shippedTo = new Address("서울", "한강로", "04300");
+System.out.println(home == shippedTo);      // false
+System.out.println(home.equals(shippedTo)); // true
+
+member.moveTo(home);
+member.moveTo(new Address("부산", "중앙대로", "48000"));
+System.out.println(member.getHomeAddress().city()); // 부산
+System.out.println(shippedTo.city());               // 서울
 ```
 
-불변성이라는 작은 제약이 공유 참조, 변경 감지 누락, 컬렉션 해시 변경 같은 큰 문제를 막는다.
+같은 주소인지 비교할 때는 `equals()`를 쓴다. `HashSet`에서 같은 값으로 원소를 찾거나 삭제하려면 `hashCode()`도 같은 기준을 따라야 한다. 반면 주문 항목의 수량이 바뀌어도 그 항목은 같은 주문 항목이다. 이처럼 변경 전후를 한 대상으로 추적해야 할 때 식별자가 필요하다.
 
 ### 값 타입 컬렉션의 한계
 
@@ -980,6 +1119,10 @@ private Set<String> tags = new HashSet<>();
 
 `@ElementCollection`은 별도 식별자가 없는 값들의 모음이다. 작은 태그나 권한 코드처럼 부모에 완전히 종속되고 개수가 제한적이면 편리하다. 그러나 복합 값 컬렉션은 특정 행을 식별하기 어려워, 구현체가 변경 시 부모와 연결된 행을 모두 지우고 다시 넣을 수 있다.
 
+예를 들어 회원의 태그 하나를 바꾸려면 `tags.remove("입문")`과 `tags.add("실전")`을 호출한다. `Set<String>`에서는 회원 ID와 태그로 한 행을 구별할 수 있다. 반면 순서 컬럼 없이 같은 주소가 중복될 수 있는 `List<Address>`에서는 어느 행이 바뀌었는지 구별하기 어렵다. `@ElementCollection`의 기본 로딩은 `LAZY`이며, 별도의 `persist()` 없이 소유자와 함께 저장·삭제된다.
+
+배송지 이력에서 ‘지난달 등록한 주소 한 건’만 수정하고 싶다면 `AddressHistory`에 ID와 등록일을 두고 그 안에 `Address`를 임베드한다. 주소라는 값과 이력 한 건의 생명주기를 분리할 수 있다.
+
 다음 중 하나라면 값 컬렉션 대신 별도 엔티티와 `@OneToMany`를 고려한다.
 
 - 컬렉션 원소가 많다.
@@ -992,14 +1135,24 @@ private Set<String> tags = new HashSet<>();
 
 ### `find()`와 `getReference()`
 
-`find()`는 1차 캐시에 없으면 DB에서 실제 상태를 조회한다. `getReference()`는 식별자만 알고 있는 프록시 참조를 반환하고, 식별자 외의 상태가 필요할 때 초기화할 수 있다.
+`find()`는 엔티티의 상태를 조회하고 행이 없으면 `null`을 반환한다. `getReference()`는 식별자로 참조를 얻는다. 현재 컨텍스트에 해당 엔티티가 있으면 이미 관리 중인 객체를 돌려줄 수 있다. 없으면 Hibernate는 보통 프록시를 만들고 상태가 필요할 때 조회한다.
+
+저장해 둔 회원의 ID로 새 영속성 컨텍스트에서 실행해 보자. `PersistenceUnitUtil`의 `isLoaded()`로 초기화 여부를 확인하고 Jakarta Persistence 3.2의 `load()`로 직접 초기화할 수 있다.
 
 ```java
-Member member = em.getReference(Member.class, memberId);
-
-System.out.println(member.getId());   // 보통 초기화 없이 알 수 있다.
-System.out.println(member.getName()); // 상태가 필요해 SELECT가 실행될 수 있다.
+var util = emf.getPersistenceUnitUtil();
+Member ref = em.getReference(Member.class, memberId);
+System.out.println(util.isLoaded(ref));                 // 이 환경에서는 false
+util.load(ref);                                         // SELECT
+System.out.println(util.isLoaded(ref));                 // true
+System.out.println(util.getClass(ref) == Member.class); // true
+System.out.println(util.isInstance(ref, Member.class)); // true
+System.out.println(ref == em.find(Member.class, memberId)); // true
 ```
+
+초기화 후에도 처음 받은 참조는 그대로다. `ref.getClass()`는 프록시 구현 클래스를 반환할 수 있다. 실제 엔티티 타입을 판단하는 `util.getClass()`와 `util.isInstance()`는 상속 관계 등에 따라 초기화를 유발할 수 있으므로 로딩 여부는 `isLoaded()`로 따로 확인한다.
+
+직접 `load()`를 호출하지 않고 `getName()`을 처음 호출했을 때도 비슷한 과정이 일어난다.
 
 {{< mermaid >}}
 sequenceDiagram
@@ -1028,9 +1181,15 @@ sequenceDiagram
 
 엔티티의 동등성 구현은 한 가지 정답이 없다. 변경 가능한 필드나 연관관계 전체를 Lombok으로 자동 포함하는 방식은 특히 위험하다. DB가 부여한 ID만 비교하면 영속화 전 엔티티끼리는 비교할 수 없고, 비즈니스 키를 비교하면 그 키가 정말 불변인지 확인해야 한다.
 
-### 모든 연관관계는 지연 로딩을 기본으로 생각한다
+### 외래 키만 필요한 경우
 
-JPA 표준 기본값은 다음처럼 서로 다르다.
+주문한 상품 ID를 이미 알고 있고 상품 상태를 읽을 필요가 없다면 `Product product = em.getReference(Product.class, productId)`처럼 참조를 얻어 외래 키를 설정할 수 있다. 다형성 매핑이나 연관관계 편의 메서드가 상품 상태를 읽으면 실제 조회가 발생할 수 있다.
+
+`getReference()`는 존재 여부를 확인하는 용도로 쓰기 어렵다. 없는 ID일 때 실제 상태를 읽는 순간 `EntityNotFoundException`이 나거나 저장 시 외래 키 제약이 실패할 수 있다. 주문 전에 판매 가능 여부를 검사한다면 상품을 조회해 검증하는 편이 맞다.
+
+### 연관관계의 기본 로딩 시점
+
+Jakarta Persistence 3.2에서 `EAGER`는 즉시 로딩 요구사항이고 `LAZY`는 구현체에 주는 힌트다. 즉시 로딩을 지정해도 조인 한 번으로 가져온다는 보장은 없다.
 
 | 연관관계 | 표준 기본값 | 실무 권장 시작점 |
 | --- | --- | --- |
@@ -1044,69 +1203,104 @@ JPA 표준 기본값은 다음처럼 서로 다르다.
 private Team team;
 ```
 
-매핑의 `EAGER`는 모든 조회에서 연관 객체를 필요로 한다고 전역 선언하는 것과 비슷하다. JPQL, 엔티티 그래프, 구현체의 로딩 방식에 따라 예상하지 못한 추가 SQL이 생긴다. 기본 매핑은 지연으로 두고, **각 유스케이스가 필요한 데이터만 쿼리에서 명시적으로 가져오는 방식**이 예측하기 쉽다.
+특히 JPQL로 회원을 조회하고 팀을 즉시 로딩하면 회원 목록을 가져온 뒤 팀을 별도 SQL로 채울 수 있다. 지연 로딩으로 매핑하고 각 화면에서 어디까지 읽어야 하는지 정해 보자.
 
-여기서 “지연 로딩을 기본으로 한다”는 말은 무계획하게 프록시를 계속 따라가라는 뜻이 아니다. 트랜잭션 안에서 필요한 객체 그래프를 미리 정하고 페치 조인, 엔티티 그래프, DTO 조회로 로딩 계획을 표현해야 한다.
+### N+1을 재현하는 테스트
 
-### N+1 문제는 왜 생기는가
-
-회원 N명을 한 번에 조회한 뒤 각 회원의 팀을 처음 사용할 때, 팀 조회가 회원 수만큼 추가될 수 있다.
+API 팀에 두 명, Web 팀에 한 명, QA 팀에 0명이 있다. 회원 세 명의 팀 이름을 출력할 때 `SELECT`는 몇 번 실행될까? `MemberTest`와 같은 폴더에 `TeamQueryTest.java`를 만든다.
 
 ```java
-List<Member> members = em.createQuery(
-        "select m from Member m", Member.class
-).getResultList(); // 회원 조회 1번
+package blog.jpa;
 
-for (Member member : members) {
-    System.out.println(member.getTeam().getName()); // 팀 조회 최대 N번
+import jakarta.persistence.EntityManagerFactory;
+import org.junit.jupiter.api.*;
+import java.util.List;
+import static org.junit.jupiter.api.Assertions.*;
+
+class TeamQueryTest {
+    EntityManagerFactory emf;
+
+    @BeforeEach
+    void setUp() {
+        emf = JpaConfig.configuration().createEntityManagerFactory();
+        emf.runInTransaction(em -> {
+            Team api = new Team("API");
+            Team web = new Team("Web");
+            em.persist(api);
+            em.persist(web);
+            em.persist(new Team("QA"));
+            for (String name : List.of("민지", "수진", "지호")) {
+                Member m = new Member(name);
+                m.changeTeam(name.equals("지호") ? web : api);
+                em.persist(m);
+            }
+        });
+    }
+
+    @AfterEach
+    void close() { emf.close(); }
+
+    @Test
+    void teamNames() {
+        emf.runInTransaction(em -> {
+            var members = em.createQuery(
+                "select m from Member m order by m.id", Member.class
+            ).getResultList();
+            var names = members.stream().map(m -> m.getTeam().getName()).toList();
+            assertEquals(List.of("API", "API", "Web"), names);
+        });
+    }
 }
 ```
 
-```text
-SELECT ... FROM member;                  -- 1번
-SELECT ... FROM team WHERE id = ?;       -- 최대 N번
-SELECT ... FROM team WHERE id = ?;
-...
+```bash
+./gradlew test --tests blog.jpa.TeamQueryTest --info
 ```
 
-팀이 1차 캐시에 있거나 여러 회원이 같은 팀을 공유하면 실제 쿼리 수는 줄 수 있지만, 데이터 분포에 기대어 문제를 숨기면 안 된다.
+`@BeforeEach`와 테스트가 서로 다른 `EntityManager`를 쓴다는 점이 중요하다. 데이터를 넣은 컨텍스트를 재사용하면 팀이 이미 1차 캐시에 있어서 추가 조회가 보이지 않을 수 있다. 배치 페치를 설정하지 않은 위 예제에서 데이터 준비가 끝난 뒤 나온 SQL을 간추리면 다음과 같다.
 
-### 해결 1: 페치 조인
+```sql
+select id, name, team_id from member order by id;
+select id, name from team where id = ?; -- API
+select id, name from team where id = ?; -- Web
+```
 
-필요한 연관 객체를 같은 SQL로 조회한다.
+**총 세 번**이다. 첫 회원이 API 팀을 읽으면 두 번째 회원은 같은 팀 인스턴스를 재사용한다. QA 팀을 참조하는 회원은 없으니 QA는 읽지 않는다. 이 조건에서 추가 조회 횟수는 처음 접근한 서로 다른 팀 수다. 회원마다 팀이 다르면 최대 `1 + N`번이 된다.
 
-```java
-List<Member> members = em.createQuery("""
-        select m
-        from Member m
-        join fetch m.team
-        where m.status = :status
-        """, Member.class)
-    .setParameter("status", MemberStatus.ACTIVE)
-    .getResultList();
+### 해결 1. 페치 조인
+
+테스트의 JPQL 한 줄만 바꿔서 다시 실행한다.
+
+```jpql
+select m from Member m left join fetch m.team order by m.id
 ```
 
 ```sql
-SELECT m.*, t.*
-FROM member m
-JOIN team t ON t.id = m.team_id
-WHERE m.status = ?;
+select m.id, m.name, t.id, t.name
+from member m left join team t on t.id = m.team_id
+order by m.id;
 ```
 
-일대다 컬렉션 페치 조인은 SQL 행 수를 늘린다. 팀 하나에 회원 세 명이 있으면 팀 행도 세 번 반복된다. Hibernate는 같은 식별자의 루트 엔티티를 정리해 반환하지만, DB가 전송하는 행 수와 메모리 비용은 사라지지 않는다.
+같은 세 이름을 얻는데 이번에는 `SELECT`가 한 번이다. `left join`은 팀이 없는 회원도 남긴다. 그런 데이터까지 넣어 테스트한다면 `getName()`을 호출하기 전에 `getTeam()`이 `null`인지 확인한다.
 
-```java
-List<Team> teams = em.createQuery("""
-        select t
-        from Team t
-        left join fetch t.members
-        """, Team.class)
-    .getResultList();
+반대로 팀에서 회원 목록을 페치하면 행 수가 늘어난다.
+
+```jpql
+select t from Team t left join fetch t.members order by t.id
 ```
 
-여러 to-many 컬렉션을 한 쿼리에서 동시에 페치하면 카테시안 곱이 생겨 결과 행이 폭증한다. to-one 관계 여러 개는 비교적 안전하지만, 병렬 컬렉션 페치는 피하고 한 컬렉션만 조인한 뒤 나머지는 배치나 별도 쿼리로 가져온다.
+| SQL 결과 행 | 회원 | 반환되는 팀의 회원 수 |
+| --- | --- | --- |
+| API | 민지 | 2 |
+| API | 수진 | 위와 같은 팀 |
+| Web | 지호 | 1 |
+| QA | `NULL` | 0 |
 
-### 해결 2: 엔티티 그래프
+DB가 네 행을 보내도 Hibernate 6 이상에서는 페치 조인으로 중복된 루트 엔티티를 결과 목록에서 정리해 팀 세 개를 돌려준다. 이 중복을 없애기 위해 `distinct`를 추가할 필요는 없다. 스칼라 값인 팀 이름의 중복을 없애는 `select distinct t.name`은 여전히 의미가 있다.
+
+여러 컬렉션을 병렬로 페치하면 한 팀의 회원 10명과 공지 5건이 최대 50행으로 부풀 수 있다. Hibernate에서 순서 인덱스가 없는 두 bag 컬렉션을 동시에 페치하면 `MultipleBagFetchException`도 발생할 수 있다. `Set`으로 바꿔도 행 수는 줄지 않는다.
+
+### 해결 2. 엔티티 그래프
 
 JPQL을 바꾸지 않고 특정 조회의 로딩 그래프를 지정할 수 있다.
 
@@ -1115,59 +1309,109 @@ EntityGraph<Member> graph = em.createEntityGraph(Member.class);
 graph.addAttributeNodes("team");
 
 List<Member> members = em.createQuery(
-        "select m from Member m where m.status = :status",
-        Member.class
+        "select m from Member m order by m.id", Member.class
     )
-    .setParameter("status", MemberStatus.ACTIVE)
     .setHint("jakarta.persistence.fetchgraph", graph)
     .getResultList();
 ```
 
 정적 `@NamedEntityGraph`로 재사용할 수도 있다. 그래프가 SQL 조인 한 번을 반드시 보장하는 것은 아니므로 실제 SQL과 쿼리 수를 테스트한다.
 
-### 해결 3: 배치 페치
+### 해결 3. 배치 페치
 
 조인으로 결과 행이 지나치게 늘어나는 컬렉션이나 프록시는 ID를 묶어 후속 조회할 수 있다.
 
-```xml
-<property name="hibernate.default_batch_fetch_size" value="100"/>
+```java
+// JpaConfig에서 팩토리를 만들기 전에 추가
+configuration.property("hibernate.default_batch_fetch_size", 100);
 ```
 
 ```sql
 SELECT ... FROM team WHERE id IN (?, ?, ?, ...);
 ```
 
-배치 페치는 N번을 몇 번의 `IN` 쿼리로 줄이는 완충 장치다. 필요한 데이터 구조를 처음부터 DTO로 조회할 수 있다면 그 편이 더 명확할 때도 많다.
+`100`은 한 번에 읽을 대상 수의 상한이다. Hibernate는 같은 컨텍스트에서 초기화를 기다리는 같은 종류의 프록시나 컬렉션을 모아 조회한다. 특정 컬렉션만 조정하려면 `Team.members` 필드에 Hibernate의 `@BatchSize(size = 100)`을 붙일 수 있다. DB 방언에 따라 실제 SQL은 `IN` 대신 배열 파라미터를 쓰기도 한다.
 
-### 컬렉션 페치 조인과 페이징의 최신 변화
+### 컬렉션 페치 조인과 페이징
 
-과거 Hibernate는 컬렉션 페치 조인에 `setMaxResults()`를 함께 쓰면 전체 결과를 읽어 메모리에서 페이징했다. 대용량 데이터에서 매우 위험했기 때문에 “컬렉션 페치 조인과 페이징을 함께 쓰지 말라”는 규칙이 널리 알려졌다.
+‘팀 한 개와 소속 회원 전원’을 보여 주는 화면을 생각해 보자. 앞에서 본 네 행의 SQL 결과에 그대로 `limit 1`을 걸면 API 팀의 회원 한 명이 누락된다. **어떤 팀을 한 페이지에 넣을지 먼저 결정**해야 한다.
 
-Hibernate ORM **7.4부터**는 서브쿼리 내부의 limit/offset을 지원하는 DB에서 컬렉션 `join fetch`와 `setMaxResults()`를 안전하게 조합하도록 개선됐다. Sybase ASE를 제외한 지원 DB가 대상이다.
+Jakarta Persistence 3.2는 컬렉션 페치 조인에 `setFirstResult()`나 `setMaxResults()`를 적용한 결과를 정의하지 않는다. Hibernate 7.4는 DB가 서브쿼리 안에서 행 수 제한을 지원하고 루트 엔티티를 먼저 페이징할 수 있으면 다음처럼 처리한다.
 
 ```java
-List<Team> page = em.createQuery("""
-        select t
-        from Team t
+var page = em.createQuery("""
+        select t from Team t
         left join fetch t.members
         order by t.id
         """, Team.class)
     .setFirstResult(0)
+    .setMaxResults(1)
+    .getResultList();
+
+System.out.println(page.size());                         // 1
+System.out.println(page.getFirst().getMembers().size()); // 2
+```
+
+H2에서 나온 SQL의 별칭과 컬럼을 정리했다. 서브쿼리가 API 팀 한 건을 고르고, 바깥 조인이 그 팀의 회원 두 명을 모두 읽는다.
+
+```sql
+select t.id, t.name, m.id, m.name
+from (
+    select id, name from team
+    order by id offset ? rows fetch first ? rows only
+) t
+left join member m on m.team_id = t.id
+order by t.id;
+```
+
+#### 회원 이름으로 정렬하면 어떻게 될까?
+
+아래는 차이를 재현하기 위한 **Hibernate 전용 HQL**이다. 표준 JPQL의 페치 조인 대상에는 별칭을 줄 수 없다. 위 예제의 쿼리 문자열만 바꾸고 동일하게 `setMaxResults(1)`을 적용한다.
+
+```jpql
+select t from Team t left join fetch t.members m order by m.name
+```
+
+회원 이름을 알아야 정렬할 수 있으므로 팀 테이블만 읽어서 순서를 정할 수 없다. 같은 H2와 Hibernate 7.4.13.Final에서 다음 차이가 났다.
+
+| 정렬 기준 | SQL의 행 수 제한 | 한 팀을 반환하기 위해 읽은 행 |
+| --- | --- | --- |
+| `order by t.id` | 팀 서브쿼리에 적용 | API 팀의 두 행 |
+| `order by m.name` | 없음 | 전체 네 행 |
+
+두 번째 쿼리는 `HHH90003004` 경고와 함께 전체 결과를 읽어 메모리에서 잘랐다. **반환된 리스트의 크기만 검사하면 이 차이를 놓친다.** 테스트에서 이를 예외로 감지하려면 팩토리를 만들기 전에 다음 옵션을 켠다.
+
+```java
+configuration.property(
+    "hibernate.query.fail_on_pagination_over_collection_fetch", true);
+```
+
+#### 페이지 단위를 먼저 정한다
+
+회원 목록이 목적이면 `Member`를 루트로 삼아 `m.team`을 페치하고 페이징한다. 팀 목록이라면 팀만 페이징한 뒤 배치 페치로 회원을 읽거나, 아래처럼 팀 ID 조회와 컬렉션 조회를 분리할 수 있다.
+
+```java
+List<Long> ids = em.createQuery(
+        "select t.id from Team t order by t.id", Long.class)
+    .setFirstResult(0)
     .setMaxResults(20)
+    .getResultList();
+
+List<Team> teams = ids.isEmpty() ? List.of() : em.createQuery("""
+        select distinct t from Team t
+        left join fetch t.members
+        where t.id in :ids
+        order by t.id
+        """, Team.class)
+    .setParameter("ids", ids)
     .getResultList();
 ```
 
-하지만 이것은 Hibernate 7.4 구현체 기능이지 Jakarta Persistence의 이식성 보장은 아니다. 다음 상황에서는 여전히 두 단계 조회가 더 명확하다.
-
-1. 먼저 루트 엔티티 ID만 안정적인 정렬로 페이징한다.
-2. `where id in :ids`와 페치 조인으로 필요한 그래프를 조회한다.
-3. 또는 목록 화면 전용 DTO를 바로 조회한다.
-
-프레임워크나 Hibernate 버전을 올리기 전에는 기존 쿼리가 메모리 페이징으로 돌아가지 않는지 로그와 실행 계획으로 확인한다.
+빈 페이지에서는 두 번째 쿼리를 건너뛴다. `IN`은 전달한 ID의 순서를 보장하지 않으므로 양쪽에 같은 정렬 기준을 사용했다. 팀을 회원 이름순으로 보여 줘야 한다면 ‘팀별 첫 번째 이름’처럼 팀당 하나의 기준을 먼저 정의하고, 첫 쿼리에서 `min(m.name)`과 팀 ID로 순서를 결정한다. 회원이 없는 팀의 위치도 함께 정한다.
 
 ### 트랜잭션 밖 지연 로딩과 OSIV
 
-서비스 트랜잭션이 끝난 뒤 컨트롤러나 JSON 직렬화기가 지연 연관관계에 접근하면 `LazyInitializationException`이 발생한다. 이를 숨기려고 Open Session in View(OSIV)를 켜 두면 화면 렌더링 중에도 DB 커넥션과 예측하기 어려운 SQL이 발생할 수 있다.
+영속성 컨텍스트가 닫힌 뒤 컨트롤러나 JSON 직렬화기가 아직 초기화하지 않은 연관관계에 접근하면 Hibernate의 `LazyInitializationException`이 발생할 수 있다. 이를 숨기려고 Open Session in View(OSIV)를 켜 두면 화면 렌더링 중에도 DB 커넥션과 예측하기 어려운 SQL이 발생할 수 있다.
 
 권장 흐름은 다음과 같다.
 
@@ -1176,11 +1420,11 @@ List<Team> page = em.createQuery("""
 3. 트랜잭션 안에서 응답 DTO로 변환한다.
 4. 웹 계층에는 엔티티가 아니라 DTO를 반환한다.
 
-## JPQL: 객체 모델을 대상으로 조회하기
+## JPQL로 객체 모델 조회하기
 
 ### 조회 기술을 목적에 맞게 고른다
 
-JPA 생태계에는 한 가지 조회 방법만 있는 것이 아니다.
+기본 키로 회원을 찾을 때와 팀별 회원 통계를 낼 때는 필요한 도구가 다르다. Hibernate의 HQL(Hibernate Query Language)은 표준 JPQL에 구현체 전용 문법을 더한 쿼리 언어다.
 
 | 방법 | 적합한 상황 | 주의점 |
 | --- | --- | --- |
@@ -1191,11 +1435,34 @@ JPA 생태계에는 한 가지 조회 방법만 있는 것이 아니다.
 | 네이티브 SQL | DB 고유 함수, CTE, 윈도 함수, 튜닝된 SQL | DB 종속성과 결과 매핑 비용이 생긴다. |
 | JDBC·jOOQ·MyBatis | 대량 배치, SQL 중심 리포트, 정교한 DB 기능 | JPA와 함께 쓸 때 flush와 트랜잭션 연결을 맞춘다. |
 
-JPA를 우회해 JDBC나 네이티브 SQL로 같은 테이블을 읽기 전에, 영속성 컨텍스트에 아직 SQL로 전송되지 않은 변경이 있다면 `flush()`가 필요할 수 있다. 반대로 외부 SQL이 DB를 바꾼 뒤에는 1차 캐시의 엔티티가 오래된 상태일 수 있으므로 `clear()` 또는 `refresh()` 전략을 정한다.
+### 같은 트랜잭션에서 JDBC가 새 회원을 못 찾는 이유
+
+`em.createNativeQuery()`는 SQL을 직접 쓰더라도 JPA가 실행을 관리한다. 반면 JDBC에 직접 전달한 SQL은 Hibernate가 어떤 테이블을 읽는지 알 수 없다. Jakarta Persistence 3.2의 `runWithConnection()`으로 같은 트랜잭션의 커넥션을 사용해 확인해 보자.
+
+```java
+Member member = new Member("지민");
+em.persist(member);
+// 두 번째 실행에서는 여기서 em.flush()를 호출한다.
+
+em.runWithConnection((java.sql.Connection connection) -> {
+    try (var ps = connection.prepareStatement(
+            "select count(*) from member where id = ?")) {
+        ps.setLong(1, member.getId());
+        try (var rs = ps.executeQuery()) {
+            rs.next();
+            System.out.println(rs.getInt(1));
+        }
+    }
+});
+```
+
+첫 실습의 시퀀스 매핑에서 결과는 플러시 전 `0`, 플러시 후 `1`이었다. ID가 있어도 `INSERT`가 아직 실행되지 않았기 때문이다. `IDENTITY`처럼 저장 시점에 이미 `INSERT`가 실행된 경우에는 결과가 달라진다.
+
+직접 만든 문장과 결과 집합만 닫고, 전달받은 커넥션의 종료와 커밋은 JPA에 맡긴다. 반대로 JDBC로 변경한 값은 기존 영속 객체에 자동 반영되지 않는다. 보존할 변경을 먼저 플러시하고, JDBC 작업 후 `refresh()`로 특정 객체를 다시 읽거나 `clear()` 후 재조회한다.
 
 ### JPQL과 SQL의 차이
 
-JPQL은 테이블과 컬럼이 아니라 **엔티티 이름과 속성 이름**을 사용한다. 실행 시 Hibernate가 DB 방언에 맞는 SQL로 변환한다.
+JPQL에는 **엔티티 이름과 속성 이름**을 쓴다. 실행 시 Hibernate가 DB 방언에 맞는 SQL로 변환한다.
 
 ```java
 List<Member> adults = em.createQuery("""
@@ -1217,15 +1484,13 @@ List<Member> adults = em.createQuery("""
 
 ### 결과 조회 API
 
-```java
-List<Member> members = query.getResultList();
-// 결과가 없으면 빈 리스트
-```
+`em.createQuery(jpql, Member.class)`의 반환 타입은 `TypedQuery<Member>`다. 두 번째 인자를 생략하면 `Query`를 반환하므로 결과 타입을 직접 확인해야 한다.
 
-```java
-Member member = query.getSingleResult();
-// 0건이면 NoResultException, 2건 이상이면 NonUniqueResultException
-```
+| 메서드 | 0건 | 1건 | 여러 건 |
+| --- | --- | --- | --- |
+| `getResultList()` | 빈 리스트 | 원소 한 개의 리스트 | 전체 리스트 |
+| `getSingleResult()` | `NoResultException` | 결과 한 개 | `NonUniqueResultException` |
+| `getSingleResultOrNull()` | `null` | 결과 한 개 | `NonUniqueResultException` |
 
 Jakarta Persistence 3.2에서는 결과가 없을 수 있는 단건 조회에 `getSingleResultOrNull()`을 사용할 수 있다.
 
@@ -1243,7 +1508,16 @@ Member member = em.createQuery("""
 
 ### 프로젝션과 DTO 조회
 
-엔티티 전체가 필요하지 않은 목록·통계 화면은 필요한 컬럼만 DTO로 조회한다.
+`select`에 무엇을 쓰느냐에 따라 결과가 달라진다. 예를 들어 다음 조회를 같은 트랜잭션 안에서 실행한다고 하자.
+
+| 선택한 값 | 결과 | 변경 감지 |
+| --- | --- | --- |
+| `select m from Member m` | 회원 엔티티 | 적용 |
+| `select m.homeAddress from Member m` | 임베디드 주소 | 결과 자체는 관리하지 않음 |
+| `select m.name from Member m` | 문자열 | 적용되지 않음 |
+| `select m.id, m.name from Member m` | 기본적으로 행마다 `Object[]` | 두 스칼라 값 모두 관리하지 않음 |
+
+목록에 ID, 회원 이름, 팀 이름만 필요하면 이 세 값으로 DTO를 만든다. 아래 레코드는 `blog.jpa` 패키지에 둔다.
 
 ```java
 public record MemberSummary(
@@ -1267,7 +1541,7 @@ List<MemberSummary> summaries = em.createQuery("""
     .getResultList();
 ```
 
-JPQL 생성자 표현식은 DTO의 전체 패키지명과 정확한 생성자 타입·순서가 필요하다. 쿼리가 많고 동적 조건이 복잡하면 QueryDSL 같은 타입 안전 쿼리 빌더를 검토한다.
+표준 JPQL 생성자 표현식은 DTO의 전체 패키지명과 생성자 인자 순서·타입이 필요하다. Hibernate에서는 `select m.id, m.name, t.name`과 결과 타입 `MemberSummary.class`만 지정해도 맞는 생성자를 호출할 수 있다. 이 방식은 구현체 확장이다. 어느 쪽이든 내부 조인을 쓰면 팀이 없는 회원은 제외된다.
 
 ### 명시적 조인을 사용한다
 
@@ -1302,37 +1576,69 @@ from Team t
 join t.members m
 ```
 
-`ON` 절로 조인 대상을 필터링할 수도 있다.
+### 회원이 0명인 팀도 집계하기
 
-```jpql
-select m, t
-from Member m
-left join m.team t on t.name = :teamName
+앞의 세 팀에서 이름이 ‘진’으로 끝나는 회원 수를 세어 보자. 한 명도 없으면 0을 표시해야 한다.
+
+```java
+var rows = em.createQuery("""
+        select t.name, count(m)
+        from Team t left join t.members m on m.name like :pattern
+        group by t.id, t.name
+        order by t.id
+        """, Object[].class)
+    .setParameter("pattern", "%진")
+    .getResultList();
 ```
 
-연관관계가 없는 엔티티도 조건으로 조인할 수 있지만 Hibernate 지원 범위와 생성 SQL을 확인한다.
+| 팀 | 이름 조건을 `ON`에 둔 경우 | 같은 조건을 `WHERE`로 옮긴 경우 |
+| --- | --- | --- |
+| API | 1 (수진) | 1 |
+| Web | 0 | 결과에서 제외 |
+| QA | 0 | 결과에서 제외 |
 
-### 페치 조인은 결과 모양이 아니라 로딩 전략을 바꾼다
+`ON`은 어떤 회원을 연결할지 정한다. `LEFT JOIN`이 왼쪽 팀을 보존하고 `count(m)`은 연결된 회원만 센다. `WHERE`는 조인이 끝난 행을 거르므로 이름 조건을 만족하지 않는 팀이 사라진다. 집계 이후 회원 수가 한 명 이상인 그룹만 남기려면 `group by` 뒤에 `having count(m) >= 1`을 둔다. `count`의 결과는 `Long`이다.
 
-일반 조인은 조인 조건을 쿼리에 사용할 뿐, 연관 엔티티를 영속 상태로 함께 채운다고 보장하지 않는다.
+Jakarta Persistence 3.2부터는 매핑된 경로 대신 엔티티를 직접 조인하는 `left join Member m on m.team = t`도 표준 문법이다. `Team.members`가 없어도 쓸 수 있다.
 
-```jpql
-select m
-from Member m
-join m.team t
-where t.name = :teamName
+### 엔티티를 파라미터로 넘기면 어떤 SQL이 나올까?
+
+```java
+Team team = em.getReference(Team.class, teamId);
+Long count = em.createQuery(
+        "select count(m) from Member m where m.team = :team", Long.class)
+    .setParameter("team", team)
+    .getSingleResult();
 ```
 
-페치 조인은 반환할 루트 엔티티의 객체 그래프를 한 번에 초기화한다.
+팀을 통째로 비교하는 것처럼 보여도 SQL은 `where member.team_id = ?`로 번역된다. 이 매핑에서는 `m.team.id`만 읽어도 회원 테이블의 외래 키를 사용할 수 있다. 반면 `m.team.name`은 팀 테이블에 있는 값이라 조인이 필요하다.
+
+### 조건에 맞는 팀의 회원 전체 불러오기
+
+‘민지가 있는 팀과 그 팀의 **모든 회원**’을 조회한다고 해 보자. HQL에서 페치 조인 대상에 별칭을 붙여 `where m.name = :name`으로 거르면, API 팀의 회원 목록에 민지만 들어가고 수진은 빠질 수 있다. 일부만 읽은 컬렉션이 초기화된 것으로 처리되는 것이 문제다.
 
 ```jpql
-select m
-from Member m
-join fetch m.team
-where m.status = :status
+select t from Team t
+left join fetch t.members
+where exists (
+    select m.id from Member m
+    where m.team = t and m.name = :name
+)
 ```
 
-여러 테이블을 조합해 엔티티와 전혀 다른 보고서 모양을 만들 목적이라면 페치 조인보다 일반 조인과 DTO 프로젝션이 적합하다.
+`exists`는 팀을 선택하고 바깥쪽 페치 조인은 그 팀의 회원 전체를 채운다. 위 테스트에서 `:name`에 ‘민지’를 넣으면 API 팀 한 개와 회원 두 명이 나온다. 이름이 일치하는 회원 행만 필요할 때는 일반 조인과 DTO 조회가 적합하다.
+
+### 일반 조인과 페치 조인 구별하기
+
+```jpql
+select m from Member m join m.team t where t.name = :teamName
+```
+
+일반 조인은 팀 이름으로 회원을 고르는 데 쓰였다. 이 조회만으로는 `m.team`이 초기화됐다고 보장할 수 없다. 같은 조건에서 팀도 함께 읽어야 한다면 페치 조인을 사용한다.
+
+```jpql
+select m from Member m join fetch m.team where m.team.name = :teamName
+```
 
 ### 페이징
 
@@ -1349,11 +1655,29 @@ List<Member> page = em.createQuery("""
     .getResultList();
 ```
 
+`setFirstResult()`는 0부터 센다. 위 코드는 앞의 40건을 건너뛰고 최대 20건을 받는다. H2에서는 `offset ? rows fetch first ? rows only`처럼 번역된다.
+
 정렬 기준이 유일하지 않으면 페이지 사이에 중복·누락이 생길 수 있다. `order by createdAt desc, id desc`처럼 마지막에 고유 키를 포함한다. 뒤 페이지로 갈수록 느려지는 offset 방식 대신 마지막 조회 키를 조건으로 넘기는 keyset pagination도 고려한다.
 
-### 서브쿼리와 최신 JPQL 기능
+### 조건식과 함수로 화면에 표시할 값 만들기
 
-표준 JPQL 서브쿼리는 주로 `WHERE`와 `HAVING`에서 사용한다.
+팀이 없는 회원과 팀 이름이 빈 문자열인 회원을 모두 ‘미배정’으로 표시해 보자. `left join`을 써야 팀이 없는 회원도 결과에 남는다.
+
+```jpql
+select m.name,
+       coalesce(nullif(t.name, ''), '미배정'),
+       case when t.id is null then '팀 선택' else '팀 변경' end
+from Member m left join m.team t
+order by m.id
+```
+
+`nullif`는 두 값이 같으면 `null`을 반환한다. `coalesce`는 앞에서부터 첫 번째로 `null`이 아닌 값을 선택한다. 이름이 비어 있어도 실제 팀이 연결돼 있다면 `case`의 결과는 ‘팀 변경’이다. 표시 이름과 소속 여부를 따로 판단해야 하는 이유다.
+
+회원 목록을 전부 읽지 않고 팀별 회원 수만 보고 싶다면 `select t.name, size(t.members) from Team t`도 가능하다. 기간별·상태별 조건이 필요하다면 앞의 `left join ... on`과 `group by`로 집계하는 편이 명확하다.
+
+### 서브쿼리와 Jakarta Persistence 3.2의 JPQL
+
+표준 JPQL에서 서브쿼리를 쓸 수 있는 절은 `WHERE`와 `HAVING`이다. 다음 쿼리는 전체 평균 나이보다 나이가 많은 회원을 찾는다.
 
 ```jpql
 select m
@@ -1375,16 +1699,18 @@ Jakarta Persistence 3.2에는 다음 쿼리 기능이 추가됐다.
 - `ORDER BY ... NULLS FIRST/LAST`
 
 ```jpql
-select b.name from Book b
+select m.name from Member m
 union
-select m.name from Movie m
+select t.name from Team t
 ```
 
-운영 DB와 구현체가 해당 문법을 어떻게 변환하는지 통합 테스트에서 확인한다. 특정 DB 함수가 필요하면 표준 `function('함수명', ...)` 호출이나 Hibernate 함수 등록을 사용할 수 있다.
+`union`은 회원 이름과 팀 이름을 합친 뒤 중복을 제거한다. 중복까지 보존하려면 `union all`을 쓴다. 각 쿼리의 결과 열 수와 해당 위치의 타입이 맞아야 한다.
+
+날짜에서 연도를 꺼내는 `extract(year from m.createdAt)`처럼 표준 함수로 해결되는지 먼저 확인한다. DB 고유 함수가 필요하면 `function('함수명', ...)`을 사용하고 Hibernate에 반환 타입이나 변환 규칙까지 알려야 한다면 `FunctionContributor`로 등록할 수 있다.
 
 ### 다형성 쿼리
 
-상속 매핑에서는 `type()`으로 조회 대상을 제한하고 `treat()`으로 하위 타입 속성에 접근할 수 있다.
+앞의 `Product`에 `Book`과 `Movie` 등 여러 하위 타입이 있다고 하자. `type()`으로 조회 대상을 제한하고 `treat()`으로 하위 타입 속성에 접근할 수 있다.
 
 ```jpql
 select p
@@ -1423,35 +1749,38 @@ Member member = em.createNamedQuery("Member.findByEmail", Member.class)
 
 Spring Data JPA의 메서드 이름 쿼리와 `@Query`, QueryDSL을 쓰는 프로젝트에서는 직접 Named Query를 사용할 일이 줄 수 있다. 그래도 시작 시점 검증이라는 장점은 여전히 유효하다.
 
-### 벌크 연산은 영속성 컨텍스트를 우회한다
+### 벌크 연산 직후 예전 값이 보이는 이유
+
+여러 회원의 이름을 한꺼번에 바꾸려면 건마다 엔티티를 조회하는 대신 `update Member m set ... where ...`를 실행할 수 있다. 동작 차이를 분명히 보려고 앞의 `TeamQueryTest`에서 ‘민지’ 한 명만 대상으로 실험해 보자.
 
 ```java
-int updated = em.createQuery("""
-        update Product p
-        set p.price = p.price * :rate
-        where p.stockQuantity < :stock
+Member before = em.createQuery(
+        "select m from Member m where m.name = :name", Member.class)
+    .setParameter("name", "민지")
+    .getSingleResult();
+Long id = before.getId();
+
+em.flush(); // 이 시점까지의 변경을 보존한다.
+int changed = em.createQuery("""
+        update Member m set m.name = :name where m.id = :id
         """)
-    .setParameter("rate", new BigDecimal("1.10"))
-    .setParameter("stock", 10)
+    .setParameter("name", "지민")
+    .setParameter("id", id)
     .executeUpdate();
+
+System.out.println(changed);                            // 1
+System.out.println(em.find(Member.class, id).getName()); // 민지
+em.clear();
+System.out.println(em.find(Member.class, id).getName()); // 지민
 ```
 
-벌크 `UPDATE`와 `DELETE`는 변경 감지를 사용하지 않고 DB 행을 직접 바꾼다. 같은 영속성 컨텍스트에 이미 로딩된 엔티티는 이전 값을 계속 들고 있을 수 있다.
+`executeUpdate()`는 영향받은 엔티티 수를 반환한다. 조건에 맞는 행이 한 건이라도 벌크 연산은 DB를 직접 수정한다. `find()`는 이미 관리 중인 `before`를 돌려주므로 첫 조회에는 예전 이름이 남아 있다. `clear()`는 원본 객체를 고치지 않는다. **다시 조회한 객체**에서 새 이름을 확인해야 한다.
 
-```java
-em.flush(); // 앞선 엔티티 변경을 먼저 DB에 보낸다.
-
-int updated = em.createQuery(/* bulk JPQL */)
-        .executeUpdate();
-
-em.clear(); // 오래된 1차 캐시를 버린다.
-```
-
-가능하면 벌크 연산을 트랜잭션의 앞부분에서 실행하거나, 실행 직후 `clear()`하고 필요한 엔티티를 다시 조회한다. 벌크 연산은 엔티티 콜백, 개별 변경 감지, 메모리의 연관관계 편의 로직을 거치지 않는다는 점도 기억한다.
+벌크 연산은 개별 엔티티의 변경 감지와 콜백을 거치지 않고 표준 JPQL에서는 `@Version` 검사와 증가도 자동으로 해 주지 않는다. 버전 충돌을 감지해야 한다면 조건에 기존 버전을 넣고 버전을 함께 올린 뒤 영향받은 건수를 검사한다. 벌크 연산을 별도 트랜잭션에서 먼저 수행하거나, 앞선 변경을 플러시한 뒤 벌크 연산과 `clear()`를 한 단위로 처리한다.
 
 ## Spring Data JPA에서 이 원리가 어떻게 보이는가
 
-Spring Data JPA는 JPA 위에 저장소 추상화를 얹는다. 다음 메서드는 편리하지만 영속성 컨텍스트와 SQL 동작이 사라지는 것은 아니다.
+마지막은 스프링이 트랜잭션을 관리하는 별도 애플리케이션에서의 예다. 앞의 가입 정보와 팀 매핑을 적용한 `Member`를 사용한다. 회원을 수정할 때는 엔티티가 필요하고, 읽기 전용 목록에는 앞의 `MemberSummary`만 필요하다.
 
 ```java
 public interface MemberRepository extends JpaRepository<Member, Long> {
@@ -1467,44 +1796,42 @@ public interface MemberRepository extends JpaRepository<Member, Long> {
         join m.team t
         where m.status = :status
         """)
-    List<MemberSummary> findSummaries(MemberStatus status);
+    List<MemberSummary> findSummaries(@Param("status") MemberStatus status);
 }
 ```
 
-- `save()`는 새 엔티티면 보통 `persist`, 기존 엔티티로 판단하면 `merge`를 사용한다. 무조건 `save()`를 호출해야 변경이 반영되는 것은 아니다.
-- 조회 메서드 이름이 간단해도 연관관계 접근에서 N+1이 생길 수 있다.
-- `@Transactional(readOnly = true)`는 읽기 의도를 전달하고 프레임워크·드라이버 최적화에 도움을 줄 수 있지만, 인덱스나 쿼리 자체를 자동 최적화하지 않는다.
-- 웹 계층까지 엔티티를 반환하면 지연 로딩, 순환 참조, 의도치 않은 필드 노출 문제가 생긴다.
+첫 실습에서 `emf.runInTransaction()`으로 감쌌던 이름 변경을 서비스 메서드로 옮기면 다음과 같다. 스프링의 `@Transactional`을 적용하고 외부에서 서비스 빈을 통해 호출한다.
 
-## 실무에서 자주 틀리는 지점
+```java
+@Service
+public class MemberService {
+    private final MemberRepository members;
 
-### `EAGER`로 N+1을 해결하려 한다
+    public MemberService(MemberRepository members) {
+        this.members = members;
+    }
 
-즉시 로딩은 N+1을 없애는 보장이 아니다. JPQL이 루트 엔티티만 조회한 뒤 EAGER 관계를 별도 SQL로 채우면 여전히 추가 쿼리가 생긴다. 매핑은 `LAZY`, 조회는 페치 조인·엔티티 그래프·DTO로 명시한다.
+    @Transactional
+    public void rename(Long id, String name) {
+        Member member = members.findById(id).orElseThrow();
+        member.changeName(name);
+    }
+}
+```
 
-### 엔티티에 `@Data`를 붙인다
+`findById()`로 읽은 회원은 서비스 트랜잭션 안에서 계속 관리된다. 정상적으로 커밋할 때 변경 감지가 동작하므로 여기서 `save()`를 또 호출할 필요는 없다. 반대로 두 메서드를 별도 트랜잭션에서 호출하고 그 사이에 객체가 분리된다면 같은 결과를 기대할 수 없다.
 
-자동 생성된 `toString`, `equals`, `hashCode`가 지연 관계를 초기화하거나 양방향 그래프를 무한 순환할 수 있다. 엔티티에는 식별자와 도메인에 맞는 메서드를 직접 설계한다.
+`save()`는 엔티티가 새것인지 판단해 `persist()` 또는 `merge()`를 호출한다. 기본적으로 원시 타입이 아닌 버전 필드가 있으면 그 값이 `null`인지 먼저 확인하고, 그렇지 않으면 ID가 `null`인지 본다. 직접 할당하는 ID와 원시 타입 버전을 쓰는 모델은 새 객체도 이미 ID가 있을 수 있으니 `Persistable.isNew()` 구현을 검토한다.
 
-### 양방향 관계의 역방향만 수정한다
+### SQL 로그로 원인 좁히기
 
-`mappedBy` 쪽은 외래 키를 쓰지 않는다. 주인을 반드시 바꾸고, 편의 메서드로 메모리 양쪽도 일치시킨다.
-
-### 트랜잭션 밖에서 엔티티 그래프를 탐색한다
-
-지연 로딩 예외를 만들거나 OSIV에 의존하게 된다. 서비스 트랜잭션 안에서 필요한 범위를 조회하고 DTO로 반환한다.
-
-### `flush()`를 커밋으로 오해한다
-
-플러시는 SQL을 전송하지만 트랜잭션은 계속된다. 락 보유 시간과 후속 SQL 순서를 확인한다.
-
-### 운영에서 `ddl-auto=update`를 사용한다
-
-자동 변경은 데이터 이관, 컬럼 이름 변경, 락 영향, 롤백 전략을 알 수 없다. 스키마 마이그레이션 파일을 리뷰하고 단계적으로 배포한다.
-
-### 쿼리 수만 보고 성능을 판단한다
-
-한 번의 거대한 조인이 수십 번의 작은 조회보다 느릴 수도 있다. 쿼리 횟수와 함께 반환 행 수, 네트워크 전송량, 실행 계획, 인덱스, 락, 메모리 사용량을 측정한다.
+| 증상 | 먼저 확인할 것 |
+| --- | --- |
+| 이름을 바꿨는데 `UPDATE`가 없다 | 트랜잭션 경계, `em.contains()`, 마지막 플러시 전 `clear()` 호출 |
+| 팀 변경이 재조회 후 사라진다 | `Member.team`이 바뀌었는지, `UPDATE`에 `team_id`가 있는지 |
+| 테스트에서는 한 번인데 API에서는 쿼리가 늘어난다 | 준비 데이터와 조회가 같은 컨텍스트인지, 직렬화가 지연 관계를 읽는지 |
+| 한 페이지를 조회하는데 메모리가 급증한다 | SQL의 행 수 제한, `HHH90003004`, 복수 컬렉션 조인 |
+| 벌크 연산 성공 후 예전 값이 보인다 | 이미 관리 중인 객체를 다시 읽었는지 |
 
 ## 프로덕션 체크리스트
 
@@ -1541,29 +1868,18 @@ public interface MemberRepository extends JpaRepository<Member, Long> {
 - DB 방언 변경 시 페이징, 함수, 락, ID 생성 전략을 다시 검증하는가?
 - ORM 버전 업그레이드 때 마이그레이션 가이드와 생성 SQL 회귀 테스트를 확인하는가?
 
-## 2026년 최신 변경점 요약
-
-| 항목 | 현재 알아둘 내용 |
-| --- | --- |
-| 패키지 | 새 프로젝트는 `jakarta.persistence`를 사용한다. |
-| Jakarta Persistence 3.2 | 최소 Java 17, record 임베디드, `Instant`·`Year`, `getSingleResultOrNull()`, JPQL 집합 연산 등이 추가됐다. |
-| ID 생성 | `GenerationType.UUID`를 표준으로 사용할 수 있다. |
-| Hibernate ORM 7.4 | 2026-12-09 기준 최신 안정 계열은 7.4.18.Final이다. |
-| 컬렉션 페치 조인 페이징 | Hibernate 7.4는 지원 DB에서 limit/offset과 함께 안전하게 처리하도록 개선됐다. 표준 이식성은 별도 고려한다. |
-| Hibernate ORM 8 | Jakarta Persistence 4.0 대상 개발 버전이므로 안정판이 필요한 운영 프로젝트에는 아직 선택하지 않는다. |
-
-최신 기능은 편리하지만 JPA의 핵심 원리는 바뀌지 않았다. 영속성 컨텍스트의 수명, 연관관계 주인, 로딩 계획, 트랜잭션 경계를 이해하면 버전이 바뀌어도 생성 SQL을 추론할 수 있다.
-
 {{< conclusion >}}
-**결론:** JPA를 잘 쓴다는 것은 엔티티에 어노테이션을 많이 붙이는 일이 아니다. **한 트랜잭션 안에서 어떤 엔티티가 관리되고, 어느 참조가 FK를 쓰며, 필요한 객체 그래프를 몇 번의 SQL로 읽을지** 명확히 설계하는 일이다. 기본 매핑은 단순하고 지연되게 유지하고, 조회 시점에는 페치 조인·엔티티 그래프·DTO로 로딩 계획을 드러내자.
+처음 질문으로 돌아가 보자. `find()`에서 새 이름이 보였다는 사실만으로는 `UPDATE` 실행 여부를 알 수 없다. **같은 객체를 확인하려면 `assertSame()`을, DB에 보낸 값을 확인하려면 `flush()`와 `clear()` 후 재조회를, 커밋 결과를 확인하려면 새 트랜잭션을** 사용한다. 연관관계와 JPQL도 같은 방식으로 자바 객체, SQL, 재조회 결과를 나란히 확인하면 어디에서 기대와 달라졌는지 알 수 있다.
 {{< /conclusion >}}
 
 ## 참고 자료
 
-- [Jakarta Persistence 3.2 사양 페이지](https://jakarta.ee/specifications/persistence/3.2/)
-- [Jakarta Persistence 3.2 명세](https://jakarta.ee/specifications/persistence/3.2/jakarta-persistence-spec-3.2.html)
-- [Hibernate ORM 릴리스와 호환성 표](https://hibernate.org/orm/releases/)
-- [Hibernate ORM 7.4 시작 가이드](https://docs.hibernate.org/stable/orm/introduction/html_single/)
-- [Hibernate ORM 7.4 Query Language Guide](https://docs.hibernate.org/orm/7.4/querylanguage/html_single/)
-- [Hibernate ORM 7.4의 새로운 기능](https://docs.hibernate.org/orm/current/whats-new/)
-- [H2 Database Engine](https://www.h2database.com/html/main.html)
+- 김영한, 《자바 ORM 표준 JPA 프로그래밍》 개정 강의 자료 2~13장
+- [Jakarta Persistence 3.2 변경 사항](https://jakarta.ee/specifications/persistence/3.2/)과 [표준 명세](https://jakarta.ee/specifications/persistence/3.2/jakarta-persistence-spec-3.2.html)
+- [Hibernate ORM 7.4 사용자 가이드](https://docs.hibernate.org/orm/7.4/userguide/html_single/)
+- [Hibernate ORM 7.4 쿼리 언어 가이드](https://docs.hibernate.org/orm/7.4/querylanguage/html_single/)
+- [Hibernate ORM 7.4의 페치 조인과 페이징 변경 사항](https://docs.hibernate.org/orm/7.4/whats-new/)
+- [Spring Boot의 Gradle 의존성 관리](https://docs.spring.io/spring-boot/gradle-plugin/managing-dependencies.html)
+- [Spring Data JPA의 엔티티 저장과 신규 여부 판단](https://docs.spring.io/spring-data/jpa/reference/jpa/entity-persistence.html)
+- [Gradle과 Java 호환성 표](https://docs.gradle.org/current/userguide/compatibility.html)
+- [H2 데이터베이스 연결 방식](https://www.h2database.com/html/features.html)
