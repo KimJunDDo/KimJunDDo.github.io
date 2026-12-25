@@ -7,6 +7,7 @@ description: "Java 25와 Jakarta Persistence 3.2로 회원을 저장하고 JUnit
 tags: ["JPA", "Jakarta Persistence", "Hibernate", "ORM", "Spring Data JPA", "JPQL", "Java"]
 categories: ["Java"]
 series: ["JPA 완전 정복"]
+series_order: 1
 showTableOfContents: true
 ---
 
