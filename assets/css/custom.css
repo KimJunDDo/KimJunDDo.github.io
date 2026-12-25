@@ -33,7 +33,7 @@
 }
 
 .dark .home-show-more {
-  background: rgb(var(--color-neutral-700) / 0.72);
+  background: rgb(var(--color-neutral-700));
   color: rgb(var(--color-neutral-100));
   box-shadow:
     0 12px 28px rgb(0 0 0 / 0.3),
@@ -70,9 +70,49 @@
 }
 
 .dark .article-content .highlight {
-  box-shadow:
-    0 18px 42px rgb(0 0 0 / 0.34),
-    0 4px 12px rgb(0 0 0 / 0.18);
+  border: 1px solid rgb(var(--color-neutral-700));
+  box-shadow: 0 6px 16px rgb(0 0 0 / 0.16);
+}
+
+.dark .article-content .highlight pre,
+.dark .codeblock-title {
+  background: rgb(var(--color-neutral-900));
+  color: rgb(var(--color-neutral-100));
+}
+
+.dark .article-content .chroma :is(.c, .c1, .cm, .cs, .ln, .lnt) {
+  color: rgb(var(--color-neutral-400));
+}
+
+.dark .article-content code:not(pre code) {
+  color: rgb(var(--color-secondary-300));
+  background: rgba(var(--color-secondary-400), 0.1);
+}
+
+.dark .article-content :is(th, strong) {
+  color: rgb(var(--color-neutral-50));
+}
+
+.dark .article-content thead {
+  background: rgb(var(--color-surface));
+  border-color: rgb(var(--color-neutral-600));
+}
+
+@media (max-width: 640px) {
+  .article-content table:not(.lntable) :is(th, td) {
+    min-width: 5.5em;
+  }
+
+  .article-content table:not(.lntable) code {
+    overflow-wrap: anywhere;
+  }
+}
+
+.dark .article-content a:not(.anchor):hover,
+.dark .toc a:hover {
+  color: rgb(var(--color-primary-300));
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 
 .conclusion-callout {
@@ -93,7 +133,7 @@
 }
 
 .dark .conclusion-callout {
-  border-left-color: #60a5fa;
+  border-left-color: rgb(var(--color-primary-500));
   color: rgb(var(--color-neutral-100));
 }
 
@@ -110,33 +150,55 @@
 }
 
 .dark .toc-right #TableOfContents a.active {
-  border-left-color: #60a5fa;
-  background: rgb(96 165 250 / 0.14);
-  color: #93c5fd;
+  border-left-color: rgb(var(--color-primary-500));
+  background: rgba(var(--color-primary-500), 0.14);
+  color: rgb(var(--color-primary-300));
 }
 
-/* A warm espresso palette for dark mode. */
+/* Blowfish uses neutral-800 for the canvas and neutral-300 for body text. */
 html.dark {
-  --color-neutral: 250, 247, 235;
-  --color-neutral-50: 250, 247, 235;
-  --color-neutral-100: 239, 232, 210;
-  --color-neutral-200: 220, 207, 174;
-  --color-neutral-300: 195, 178, 139;
-  --color-neutral-400: 165, 147, 107;
-  --color-neutral-500: 132, 116, 82;
-  --color-neutral-600: 100, 88, 61;
-  --color-neutral-700: 67, 60, 42;
-  --color-neutral-800: 42, 38, 27;
-  --color-neutral-900: 28, 25, 17;
+  --color-neutral: 244, 246, 250;
+  --color-neutral-50: 237, 241, 247;
+  --color-neutral-100: 227, 232, 240;
+  --color-neutral-200: 215, 222, 233;
+  --color-neutral-300: 199, 208, 221;
+  --color-neutral-400: 166, 178, 196;
+  --color-neutral-500: 139, 153, 173;
+  --color-neutral-600: 69, 81, 100;
+  --color-neutral-700: 45, 54, 68;
+  --color-neutral-800: 21, 24, 30;
+  --color-neutral-900: 14, 17, 23;
+  --color-surface: 30, 35, 44;
 
-  --color-primary-300: 232, 203, 126;
-  --color-primary-400: 216, 179, 89;
-  --color-primary-500: 184, 143, 52;
-  --color-primary-600: 151, 112, 35;
+  --color-primary-300: 171, 209, 255;
+  --color-primary-400: 137, 189, 255;
+  --color-primary-500: 102, 165, 250;
+  --color-primary-600: 46, 100, 178;
+  --color-primary-800: 40, 64, 95;
+  --color-primary-900: 31, 50, 77;
 
-  --color-secondary-400: 198, 175, 105;
-  --color-secondary-500: 166, 141, 73;
-  --color-secondary-600: 133, 108, 48;
+  --color-secondary-300: 157, 218, 244;
+  --color-secondary-400: 127, 205, 239;
+  --color-secondary-500: 86, 181, 222;
+  --color-secondary-600: 40, 131, 172;
+}
+
+.dark ::selection {
+  color: rgb(var(--color-neutral));
+  background: rgb(var(--color-primary-600));
+}
+
+.dark #search-modal {
+  background: rgb(var(--color-surface));
+}
+
+.dark #search-query::placeholder {
+  color: rgb(var(--color-neutral-400));
+}
+
+.dark .prose {
+  --tw-prose-invert-bullets: rgb(var(--color-neutral-500));
+  --tw-prose-invert-pre-bg: rgb(var(--color-neutral-900));
 }
 
 /* Keep article previews on a clean, solid surface in both themes. */
@@ -169,10 +231,10 @@ html.dark {
 .dark .article-link--card,
 .dark .article-link--simple,
 .dark .article-link--related {
-  background: rgb(var(--color-neutral-900));
+  background: rgb(var(--color-surface));
   box-shadow:
-    0 20px 48px rgb(0 0 0 / 0.32),
-    0 5px 16px rgb(0 0 0 / 0.18);
+    inset 0 0 0 1px rgb(var(--color-neutral-700)),
+    0 8px 24px rgb(0 0 0 / 0.18);
 }
 
 .dark .article-link--card:hover,
@@ -182,8 +244,8 @@ html.dark {
 .dark .article-link--simple:focus-within,
 .dark .article-link--related:focus-within {
   box-shadow:
-    0 28px 62px rgb(0 0 0 / 0.42),
-    0 7px 20px rgb(0 0 0 / 0.22);
+    inset 0 0 0 1px rgba(var(--color-primary-400), 0.52),
+    0 14px 32px rgb(0 0 0 / 0.28);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -242,8 +304,8 @@ html.dark {
 
 .dark .about-profile {
   background:
-    radial-gradient(circle at top right, rgb(var(--color-primary-600) / 0.12), transparent 38%),
-    rgb(var(--color-neutral-900) / 0.54);
+    radial-gradient(circle at top right, rgba(var(--color-primary-500), 0.08), transparent 38%),
+    rgb(var(--color-surface));
   box-shadow:
     0 30px 76px rgb(0 0 0 / 0.36),
     0 7px 22px rgb(0 0 0 / 0.2);
@@ -369,7 +431,7 @@ html.dark {
 }
 
 .dark .about-profile__skills {
-  background: rgb(var(--color-neutral-800) / 0.46);
+  background: rgba(var(--color-neutral-800), 0.55);
   box-shadow: 0 -18px 40px rgb(0 0 0 / 0.14);
 }
 
@@ -427,7 +489,7 @@ html.dark {
 }
 
 .dark .about-profile__skill {
-  background: rgb(var(--color-neutral-900) / 0.4);
+  background: rgb(var(--color-neutral-700));
   color: rgb(var(--color-neutral-100));
   box-shadow:
     0 10px 24px rgb(0 0 0 / 0.24),
@@ -545,12 +607,21 @@ html.dark {
 }
 
 .dark .project-mockup {
-  background: rgb(var(--color-neutral-800));
-  box-shadow: none;
+  background: transparent;
 }
 
 .project-mockup:focus-visible {
-  box-shadow: 0 0 0 4px rgb(var(--color-primary-500) / 0.25);
+  box-shadow: 0 0 0 4px rgba(var(--color-primary-500), 0.25);
+}
+
+.dark .project-mockup:focus-visible {
+  box-shadow: none;
+}
+
+.dark .project-mockup:focus-visible h3 {
+  color: rgb(var(--color-primary-300));
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
 }
 
 .project-mockup h3 {
@@ -703,7 +774,7 @@ html.dark {
 
 .dark .project-device__placeholder {
   background:
-    radial-gradient(circle at 72% 18%, rgb(var(--color-primary-500) / 0.22), transparent 36%),
+    radial-gradient(circle at 72% 18%, rgba(var(--color-primary-500), 0.22), transparent 36%),
     linear-gradient(145deg, rgb(var(--color-neutral-700)), rgb(var(--color-neutral-900)));
   color: rgb(var(--color-neutral-100));
 }
@@ -753,7 +824,7 @@ html.dark {
 }
 
 .dark .project-mockup__controls button {
-  background: rgb(var(--color-neutral-800) / 0.86);
+  background: rgb(var(--color-neutral-700));
   color: rgb(var(--color-neutral-100));
   box-shadow: 0 7px 18px rgb(0 0 0 / 0.26);
 }
@@ -761,6 +832,14 @@ html.dark {
 .project-mockup__controls button:hover:not(:disabled) {
   color: rgb(var(--color-primary-600));
   transform: translateY(-1px);
+}
+
+.dark .project-mockup__controls button:hover:not(:disabled) {
+  color: rgb(var(--color-primary-300));
+}
+
+.dark .project-mockup__dot:not(.is-active) {
+  background: rgb(var(--color-neutral-600));
 }
 
 .project-mockup__controls button:disabled {
