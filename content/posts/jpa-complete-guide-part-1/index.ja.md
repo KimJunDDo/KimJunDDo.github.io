@@ -7,6 +7,7 @@ description: "Java 25とJakarta Persistence 3.2で会員を登録し、JUnitでS
 tags: ["JPA", "Jakarta Persistence", "Hibernate", "ORM", "Spring Data JPA", "JPQL", "Java"]
 categories: ["Java"]
 series: ["JPA完全攻略"]
+series_order: 1
 showTableOfContents: true
 ---
 
